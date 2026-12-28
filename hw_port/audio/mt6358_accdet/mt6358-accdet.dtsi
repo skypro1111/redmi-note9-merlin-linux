@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Device tree fragment for mt6358_accdet.ko (headset jack detection of the MT6358) on the
+ * Redmi Note 9 (merlin). To be included by the board .dts of the next device tree build.
+ *
+ * NOT REQUIRED for a first test: without this node the module creates its own device and
+ * uses the same values, which are built in. The node is the clean form for a permanent setup
+ * (the module then loads by its compatible string).
+ *
+ * It is a top level node, as in the stock device tree (/accdet, compatible
+ * "mediatek,pmic-accdet"): the mainline MFD driver of the MT6358 (drivers/mfd/mt6397-core.c,
+ * mt6358_devs[]) has no cell for an accdet child, so a child node of the PMIC would not get a
+ * device. The PMIC interrupts and the ADC channel are reached by phandle.
+ *
+ * Labels: "pmic" and "pmic_adc" are the labels of arch/arm64/boot/dts/mediatek/mt6358.dtsi.
+ *
+ * Every value below is copied from the stock device tree of the phone
+ * (device_backups/redmi/mainline_prep_20261211/info/, node /accdet):
+ *   accdet-mic-vol = <6>                      MICBIAS1 voltage select, 6 = 2.6 V
+ *   accdet-mic-mode = <1>                     ACC mode
+ *   headset-eint-level-pol = <8>              IRQ_TYPE_LEVEL_LOW: HP_EINT is low when plugged
+ *   headset-mode-setting = <0x500 0x500 1 0x1f0 0x800 0x800 0x20 0x44>
+ *        pwm_width pwm_thresh fall_delay rise_delay debounce0 debounce1 debounce3 debounce4
+ *   headset-three-key-threshold = <0 80 220 400>   mV: below 80 play/pause, 80..220 volume
+ *                                                  up, 220..400 volume down
+ * Not copied: accdet-plugout-debounce (read but never used by the vendor driver), the CDD and
+ * four key thresholds (CONFIG_HEADSET_TRI_KEY_CDD and CONFIG_FOUR_KEY_HEADSET are not set in
+ * merlin_defconfig).
+ */
+
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/iio/adc/mediatek,mt6358-auxadc.h>
+
+/ {
+	accdet: accdet {
+		compatible = "mediatek,mt6358-accdet";
+		/* MT6358_IRQ_ACCDET = 133, MT6358_IRQ_ACCDET_EINT0 = 134
+		 * (include/linux/mfd/mt6358/core.h); stock interrupt-names "accdet",
+		 * "accdet_eint0" of the PMIC node
+		 */
+		interrupts-extended = <&pmic 133 IRQ_TYPE_LEVEL_HIGH>,
+				      <&pmic 134 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "accdet", "accdet_eint0";
+		/* stock: PMIC adc child "accdet { channel = <9>; }"; mainline channel acc_det */
+		io-channels = <&pmic_adc MT6358_AUXADC_ACCDET>;
+		io-channel-names = "accdet";
+
+		accdet-mic-vol = <6>;
+		accdet-mic-mode = <1>;
+		headset-eint-level-pol = <IRQ_TYPE_LEVEL_LOW>;
+		headset-mode-setting = <0x500 0x500 1 0x1f0 0x800 0x800 0x20 0x44>;
+		headset-three-key-threshold = <0 80 220 400>;
+	};
+};

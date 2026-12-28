@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Redmi Note 9 (merlin): move I2C buses from the built-in i2c-mt65xx driver to
+ * the out-of-tree i2c-mt6768 module (../driver/i2c-mt6768.c).
+ *
+ * A bus is moved by its compatible alone: "merlin,mt6768-i2c" is matched only
+ * by the module, so the built-in driver leaves that bus and keeps the others.
+ * A moved bus has no driver, and none of its chips probe, until the module is
+ * loaded.
+ *
+ * Which buses are moved is chosen at build time: -DMOVE_I2C<n> for each one
+ * (scripts/build_dtbo.sh). The overlay is applied with fdtoverlay on the Mac
+ * (the kernel has no CONFIG_OF_OVERLAY), on top of the combined device tree
+ * (…-connsys-lpreset-hw.dtb: cameras on i2c2 and i2c4, NFC on i2c3).
+ *
+ * i2c2, i2c3, i2c4 are multi-channel controllers. Their "reg" is the stock base
+ * (stock device tree, i2c2@11009000, i2c3@1100f000, i2c4@11011000: 0x1000 long)
+ * and "merlin,ch-offset" is the stock "ch_offset_default = <0x100>". This
+ * undoes the "+0x100" that the camera and NFC overlays put into "reg" for the
+ * built-in driver.
+ */
+
+/dts-v1/;
+/plugin/;
+
+#ifdef MOVE_I2C0
+/* backlight@36 (KTD3137): the display stays dark until the module is loaded */
+&i2c0 {
+	compatible = "merlin,mt6768-i2c";
+};
+#endif
+
+#ifdef MOVE_I2C1
+/* magnetometer@c (AK09918), light-sensor@47 (STK3337) */
+&i2c1 {
+	compatible = "merlin,mt6768-i2c";
+};
+#endif
+
+#ifdef MOVE_I2C2
+/* camera@10 (S5KGM1, rear main), camera@2d (S5K4H7, ultrawide) */
+&i2c2 {
+	compatible = "merlin,mt6768-i2c";
+	reg = <0 0x11009000 0 0x1000>,
+	      <0 0x11000180 0 0x180>;
+	merlin,ch-offset = <0x100>;
+};
+#endif
+
+#ifdef MOVE_I2C3
+/* nfc@28 */
+&i2c3 {
+	compatible = "merlin,mt6768-i2c";
+	reg = <0 0x1100f000 0 0x1000>,
+	      <0 0x11000300 0 0x100>;
+	merlin,ch-offset = <0x100>;
+};
+#endif
+
+#ifdef MOVE_I2C4
+/* camera@36 (OV13B10, front), camera@10 (depth), camera@37 (GC02M1, macro) */
+&i2c4 {
+	compatible = "merlin,mt6768-i2c";
+	reg = <0 0x11011000 0 0x1000>,
+	      <0 0x11000400 0 0x180>;
+	merlin,ch-offset = <0x100>;
+};
+#endif
+
+#ifdef MOVE_I2C5
+/* disabled in the device tree we boot; the stock 3.4 MHz is cut to 400 kHz */
+&i2c5 {
+	compatible = "merlin,mt6768-i2c";
+};
+#endif
+
+#ifdef MOVE_I2C6
+/* disabled in the device tree we boot; no chip in the stock device tree */
+&i2c6 {
+	compatible = "merlin,mt6768-i2c";
+};
+#endif
+
+#ifdef MOVE_I2C7
+/*
+ * charger@55 (SMB1351), typec@60 (WUSB3801). The USB controller waits for the
+ * Type-C chip: the USB rescue link is down until the module is loaded.
+ */
+&i2c7 {
+	compatible = "merlin,mt6768-i2c";
+};
+#endif

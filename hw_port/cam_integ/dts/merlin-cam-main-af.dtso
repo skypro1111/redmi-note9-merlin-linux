@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+/*
+ * Xiaomi Redmi Note 9 (merlin): focus coil driver (VCM) of the rear main
+ * camera. Dongwoon DW9800W on i2c2 at 0x0c, supply PMIC vldo28 at 2.8 V.
+ * Sources: ../NOTES.md section 4.
+ *
+ * Applies on top of the combined tree (it uses the i2c2 node and the main
+ * sensor camera@10 of hw_port/cam_s5kgm1).
+ *
+ * Two stages, selected at build time (scripts/build_dtb.sh builds both):
+ *  - with AF_PROBE_ONLY defined: the actuator node only. The driver probes
+ *    and proves the chip by reading back what it wrote; no camera depends on
+ *    it. There is no /dev/v4l-subdev node for the lens in this stage.
+ *  - without: the main sensor gets lens-focus. From then on the sensor's
+ *    part of the media graph completes only when the lens driver has bound:
+ *    dw9719.ko must be loaded by camera-up before mtk-seninf, and a failed
+ *    lens probe leaves ALL cameras without subdev nodes.
+ *
+ * vio-supply is read by the driver copy in ../drivers/vcm only (mainline
+ * dw9719.c has "vdd" alone): it keeps the 1.8 V I/O rail of the camera bus up
+ * while the coil driver is active, so that the unpowered main sensor does
+ * not hold the bus lines down. Mainline ignores the property.
+ *
+ * NOT TESTED ON HARDWARE.
+ */
+
+/dts-v1/;
+/plugin/;
+
+/* Vendor main_lens.c:341-342 asks for exactly 2.8 V */
+&mt6358_vldo28_reg {
+	regulator-min-microvolt = <2800000>;
+	regulator-max-microvolt = <2800000>;
+};
+
+&i2c2 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	main_vcm: actuator@c {
+		compatible = "dongwoon,dw9800k";
+		reg = <0x0c>;
+		vdd-supply = <&mt6358_vldo28_reg>;
+		vio-supply = <&mt6358_vcamio_reg>;
+		/*
+		 * Vendor init (DW9800WAF.c:151-153): register 0x06 = 0x40,
+		 * 0x07 = 0x60. The driver writes sac-mode << 6 to 0x06 and
+		 * the prescale value to 0x07.
+		 */
+		dongwoon,sac-mode = <1>;
+		dongwoon,vcm-prescale = <0x60>;
+	};
+};
+
+#ifndef AF_PROBE_ONLY
+&{/soc/i2c@11009000/camera@10} {
+	lens-focus = <&main_vcm>;
+};
+#endif

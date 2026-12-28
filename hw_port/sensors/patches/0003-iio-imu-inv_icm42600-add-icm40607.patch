@@ -1,0 +1,252 @@
+From: sensors agent (hw_port/sensors)
+Subject: [PATCH] iio: imu: inv_icm42600: add ICM-40607
+
+The ICM-40607 (WHO_AM_I 0x38) answers to the ICM-426xx register set as far as its vendor driver
+(MediaTek sensor hub firmware, icm4x6xx) uses it. No register map of the chip was found, so the
+entry keeps to what that vendor driver writes wherever this driver differs: the temperature sensor
+is never switched off, INTF_CONFIG1 and TMST_CONFIG are left alone, the gyro filter is set as the
+vendor sets it, start-up waits are 80 ms (gyro) and 30 ms (accel) as in the vendor driver. Each point is a
+bit of the module parameter icm40607_quirks so that the one that matters can be found.
+A chip with WHO_AM_I 0x38 is handled as an ICM-40607 also when it was matched through another
+compatible. See hw_port/sensors/NOTES.md 11.
+
+Base: 00a2742cad390c37104222b62772406544b519fe
+---
+diff -u -r a/drivers/iio/imu/inv_icm42600/inv_icm42600.h b/drivers/iio/imu/inv_icm42600/inv_icm42600.h
+--- a/drivers/iio/imu/inv_icm42600/inv_icm42600.h	2026-12-12 00:41:23.459572012 +0000
++++ b/drivers/iio/imu/inv_icm42600/inv_icm42600.h	2026-12-12 00:41:23.460572012 +0000
+@@ -28,6 +28,7 @@
+ 	INV_CHIP_ICM42622,
+ 	INV_CHIP_ICM42688,
+ 	INV_CHIP_ICM42631,
++	INV_CHIP_ICM40607,
+ 	INV_CHIP_NB,
+ };
+ 
+@@ -168,6 +169,7 @@
+ 	enum inv_icm42600_chip chip;
+ 	const char *name;
+ 	struct regmap *map;
++	unsigned int quirks;
+ 	struct regulator *vddio_supply;
+ 	int irq;
+ 	struct iio_mount_matrix orientation;
+@@ -320,6 +322,13 @@
+ #define INV_ICM42600_ACCEL_CONFIG0_ODR(_odr)		\
+ 		FIELD_PREP(GENMASK(3, 0), (_odr))
+ 
++/*
++ * ICM-40607 only: value its vendor (MediaTek sensor hub) driver writes. By the
++ * ICM-426xx register description: 3rd order UI filter, 3rd order DEC2_M2 filter.
++ */
++#define INV_ICM42600_REG_GYRO_CONFIG1			0x0051
++#define INV_ICM40607_GYRO_CONFIG1_VENDOR		0x1A
++
+ #define INV_ICM42600_REG_GYRO_ACCEL_CONFIG0		0x0052
+ #define INV_ICM42600_GYRO_ACCEL_CONFIG0_ACCEL_FILT(_f)	\
+ 		FIELD_PREP(GENMASK(7, 4), (_f))
+@@ -386,6 +395,27 @@
+ #define INV_ICM42600_WHOAMI_ICM42622			0x46
+ #define INV_ICM42600_WHOAMI_ICM42688			0x47
+ #define INV_ICM42600_WHOAMI_ICM42631			0x5C
++#define INV_ICM42600_WHOAMI_ICM40607			0x38
++
++/*
++ * ICM-40607: no public register map. Each bit keeps the driver to what the
++ * chip's vendor driver does, where this driver does something else.
++ * Selected with the module parameter icm40607_quirks, all set by default.
++ */
++/* never set PWR_MGMT0.TEMP_DIS (the vendor driver never switches the temperature sensor off) */
++#define INV_ICM40607_QUIRK_TEMP_ALWAYS_ON		BIT(0)
++/* do not write INTF_CONFIG1 (the vendor driver never writes it) */
++#define INV_ICM40607_QUIRK_NO_INTF_CONFIG1		BIT(1)
++/* gyro UI filter bandwidth code 1 and GYRO_CONFIG1 = 0x1a, as the vendor driver */
++#define INV_ICM40607_QUIRK_VENDOR_GYRO_FILTER		BIT(2)
++/* start-up waits of the vendor driver: gyro 80 ms, accel 30 ms */
++#define INV_ICM40607_QUIRK_VENDOR_STARTUP		BIT(3)
++/* do not write TMST_CONFIG (the vendor driver never writes it) */
++#define INV_ICM40607_QUIRK_NO_TMST_CONFIG		BIT(4)
++#define INV_ICM40607_QUIRKS_ALL				GENMASK(4, 0)
++
++#define INV_ICM40607_ACCEL_STARTUP_TIME_MS		30
++#define INV_ICM40607_GYRO_STARTUP_TIME_MS		80
+ 
+ /* User bank 1 (MSB 0x10) */
+ #define INV_ICM42600_REG_SENSOR_CONFIG0			0x1003
+diff -u -r a/drivers/iio/imu/inv_icm42600/inv_icm42600_core.c b/drivers/iio/imu/inv_icm42600/inv_icm42600_core.c
+--- a/drivers/iio/imu/inv_icm42600/inv_icm42600_core.c	2026-12-12 00:41:23.459572012 +0000
++++ b/drivers/iio/imu/inv_icm42600/inv_icm42600_core.c	2026-12-12 00:41:23.461572012 +0000
+@@ -22,6 +22,11 @@
+ #include "inv_icm42600.h"
+ #include "inv_icm42600_buffer.h"
+ 
++static unsigned int icm40607_quirks = INV_ICM40607_QUIRKS_ALL;
++module_param(icm40607_quirks, uint, 0444);
++MODULE_PARM_DESC(icm40607_quirks,
++		 "ICM-40607: bit 0 temp sensor always on, 1 no INTF_CONFIG1 write, 2 vendor gyro filter, 3 vendor start-up waits, 4 no TMST_CONFIG write (default: all)");
++
+ static const struct regmap_range_cfg inv_icm42600_regmap_ranges[] = {
+ 	{
+ 		.name = "user banks",
+@@ -178,6 +183,11 @@
+ 		.name = "icm42631",
+ 		.conf = &inv_icm42600_default_conf,
+ 	},
++	[INV_CHIP_ICM40607] = {
++		.whoami = INV_ICM42600_WHOAMI_ICM40607,
++		.name = "icm40607",
++		.conf = &inv_icm42600_default_conf,
++	},
+ };
+ 
+ const struct iio_mount_matrix *
+@@ -233,6 +243,8 @@
+ 	enum inv_icm42600_sensor_mode oldgyro = st->conf.gyro.mode;
+ 	enum inv_icm42600_sensor_mode oldaccel = st->conf.accel.mode;
+ 	bool oldtemp = st->conf.temp_en;
++	unsigned int accel_startup = INV_ICM42600_ACCEL_STARTUP_TIME_MS;
++	unsigned int gyro_startup = INV_ICM42600_GYRO_STARTUP_TIME_MS;
+ 	unsigned int sleepval;
+ 	unsigned int val;
+ 	int ret;
+@@ -241,9 +253,14 @@
+ 	if (gyro == oldgyro && accel == oldaccel && temp == oldtemp)
+ 		return 0;
+ 
++	if (st->quirks & INV_ICM40607_QUIRK_VENDOR_STARTUP) {
++		accel_startup = INV_ICM40607_ACCEL_STARTUP_TIME_MS;
++		gyro_startup = INV_ICM40607_GYRO_STARTUP_TIME_MS;
++	}
++
+ 	val = INV_ICM42600_PWR_MGMT0_GYRO(gyro) |
+ 	      INV_ICM42600_PWR_MGMT0_ACCEL(accel);
+-	if (!temp)
++	if (!temp && !(st->quirks & INV_ICM40607_QUIRK_TEMP_ALWAYS_ON))
+ 		val |= INV_ICM42600_PWR_MGMT0_TEMP_DIS;
+ 	ret = regmap_write(st->map, INV_ICM42600_REG_PWR_MGMT0, val);
+ 	if (ret)
+@@ -264,16 +281,16 @@
+ 	if (accel != oldaccel && oldaccel == INV_ICM42600_SENSOR_MODE_OFF) {
+ 		/* block any register write for at least 200 µs */
+ 		usleep_range(200, 300);
+-		if (sleepval < INV_ICM42600_ACCEL_STARTUP_TIME_MS)
+-			sleepval = INV_ICM42600_ACCEL_STARTUP_TIME_MS;
++		if (sleepval < accel_startup)
++			sleepval = accel_startup;
+ 	}
+ 	if (gyro != oldgyro) {
+ 		/* gyro startup time */
+ 		if (oldgyro == INV_ICM42600_SENSOR_MODE_OFF) {
+ 			/* block any register write for at least 200 µs */
+ 			usleep_range(200, 300);
+-			if (sleepval < INV_ICM42600_GYRO_STARTUP_TIME_MS)
+-				sleepval = INV_ICM42600_GYRO_STARTUP_TIME_MS;
++			if (sleepval < gyro_startup)
++				sleepval = gyro_startup;
+ 		/* gyro stop time */
+ 		} else if (gyro == INV_ICM42600_SENSOR_MODE_OFF) {
+ 			if (sleepval < INV_ICM42600_GYRO_STOP_TIME_MS)
+@@ -467,7 +484,7 @@
+ 	/* set PWR_MGMT0 register (gyro & accel sensor mode, temp enabled) */
+ 	val = INV_ICM42600_PWR_MGMT0_GYRO(conf->gyro.mode) |
+ 	      INV_ICM42600_PWR_MGMT0_ACCEL(conf->accel.mode);
+-	if (!conf->temp_en)
++	if (!conf->temp_en && !(st->quirks & INV_ICM40607_QUIRK_TEMP_ALWAYS_ON))
+ 		val |= INV_ICM42600_PWR_MGMT0_TEMP_DIS;
+ 	ret = regmap_write(st->map, INV_ICM42600_REG_PWR_MGMT0, val);
+ 	if (ret)
+@@ -512,6 +529,7 @@
+ {
+ 	const struct inv_icm42600_hw *hw = &inv_icm42600_hw[st->chip];
+ 	const struct device *dev = regmap_get_device(st->map);
++	struct inv_icm42600_conf conf;
+ 	unsigned int val;
+ 	int ret;
+ 
+@@ -529,12 +547,22 @@
+ 				     "invalid whoami %#04x expected %#04x (%s)\n",
+ 				     val, hw->whoami, hw->name);
+ 
+-	if (val != hw->whoami) {
++	if (val == INV_ICM42600_WHOAMI_ICM40607 && st->chip != INV_CHIP_ICM40607) {
++		/* reached through a fallback compatible: still treat it as what it is */
++		dev_info(dev, "device id %#04x: ICM-40607, not the FW-specified %s\n",
++			 val, hw->name);
++		st->chip = INV_CHIP_ICM40607;
++		hw = &inv_icm42600_hw[st->chip];
++	} else if (val != hw->whoami) {
+ 		dev_info(dev,
+ 			 "device id %#04x is not the %#04x associated with the FW-specified device (%s), probably using a valid fallback compatible\n",
+ 			 val, hw->whoami, hw->name);
+ 	}
+ 	st->name = hw->name;
++	if (st->chip == INV_CHIP_ICM40607) {
++		st->quirks = icm40607_quirks & INV_ICM40607_QUIRKS_ALL;
++		dev_info(dev, "ICM-40607, quirks %#x\n", st->quirks);
++	}
+ 
+ 	/* reset to make sure previous state are not there */
+ 	ret = regmap_write(st->map, INV_ICM42600_REG_DEVICE_CONFIG,
+@@ -566,13 +594,25 @@
+ 	 * Use RC clock for accel low-power to fix glitches when switching
+ 	 * gyro on/off while accel low-power is on.
+ 	 */
+-	ret = regmap_update_bits(st->map, INV_ICM42600_REG_INTF_CONFIG1,
+-				 INV_ICM42600_INTF_CONFIG1_ACCEL_LP_CLK_RC,
+-				 INV_ICM42600_INTF_CONFIG1_ACCEL_LP_CLK_RC);
+-	if (ret)
+-		return ret;
++	if (!(st->quirks & INV_ICM40607_QUIRK_NO_INTF_CONFIG1)) {
++		ret = regmap_update_bits(st->map, INV_ICM42600_REG_INTF_CONFIG1,
++					 INV_ICM42600_INTF_CONFIG1_ACCEL_LP_CLK_RC,
++					 INV_ICM42600_INTF_CONFIG1_ACCEL_LP_CLK_RC);
++		if (ret)
++			return ret;
++	}
++
++	conf = *hw->conf;
++	if (st->quirks & INV_ICM40607_QUIRK_VENDOR_GYRO_FILTER) {
++		/* bandwidth code 1; the gyro code never changes it afterwards */
++		conf.gyro.filter = INV_ICM42600_FILTER_AVG_1X;
++		ret = regmap_write(st->map, INV_ICM42600_REG_GYRO_CONFIG1,
++				   INV_ICM40607_GYRO_CONFIG1_VENDOR);
++		if (ret)
++			return ret;
++	}
+ 
+-	return inv_icm42600_set_conf(st, hw->conf);
++	return inv_icm42600_set_conf(st, &conf);
+ }
+ 
+ static irqreturn_t inv_icm42600_irq_timestamp(int irq, void *_data)
+@@ -691,6 +731,9 @@
+ {
+ 	unsigned int val;
+ 
++	if (st->quirks & INV_ICM40607_QUIRK_NO_TMST_CONFIG)
++		return 0;
++
+ 	/* enable timestamp register */
+ 	val = INV_ICM42600_TMST_CONFIG_TMST_TO_REGS_EN |
+ 	      INV_ICM42600_TMST_CONFIG_TMST_EN;
+diff -u -r a/drivers/iio/imu/inv_icm42600/inv_icm42600_spi.c b/drivers/iio/imu/inv_icm42600/inv_icm42600_spi.c
+--- a/drivers/iio/imu/inv_icm42600/inv_icm42600_spi.c	2026-12-12 00:41:23.459572012 +0000
++++ b/drivers/iio/imu/inv_icm42600/inv_icm42600_spi.c	2026-12-12 00:41:23.461572012 +0000
+@@ -78,6 +78,7 @@
+ 	{ .name = "icm42631", .driver_data = INV_CHIP_ICM42631 },
+ 	{ .name = "icm42686", .driver_data = INV_CHIP_ICM42686 },
+ 	{ .name = "icm42688", .driver_data = INV_CHIP_ICM42688 },
++	{ .name = "icm40607", .driver_data = INV_CHIP_ICM40607 },
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(spi, inv_icm42600_id);
+@@ -104,6 +105,9 @@
+ 	}, {
+ 		.compatible = "invensense,icm42688",
+ 		.data = (void *)INV_CHIP_ICM42688,
++	}, {
++		.compatible = "invensense,icm40607",
++		.data = (void *)INV_CHIP_ICM40607,
+ 	},
+ 	{ }
+ };

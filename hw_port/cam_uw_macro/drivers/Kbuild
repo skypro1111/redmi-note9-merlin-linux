@@ -1,0 +1,9 @@
+# Out-of-tree sensor drivers for the two remaining small rear cameras of the
+# Redmi Note 9 (merlin): ultrawide Samsung S5K4H7, macro GalaxyCore GC02M1.
+obj-m += s5k4h7.o
+obj-m += gc02m1.o
+# CONFIG_V4L2_CCI / CONFIG_V4L2_CCI_I2C are off in the running kernel config.
+# The helpers come from the out-of-tree v4l2-cci.ko of camera_port (built from
+# the unmodified mainline file); these defines make the header declare them.
+# In a kernel with the options enabled, drop this line.
+ccflags-y += -DCONFIG_V4L2_CCI=1 -DCONFIG_V4L2_CCI_I2C=1

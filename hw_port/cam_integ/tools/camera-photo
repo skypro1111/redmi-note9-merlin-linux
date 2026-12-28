@@ -1,0 +1,351 @@
+#!/usr/bin/python3
+"""Take a photo with one of the five cameras and write a JPEG or PNG.
+
+usage: camera-photo front|depth|main|macro|uw OUT.jpg [options]
+  --exposure LINES --gain G   fixed values instead of the automatic search
+  --bits 8|10                 what the video node delivers: 8 = one byte per pixel (top 8 bits),
+                              10 = the CAMSV's packed layout. Default: 8 for front and depth
+                              (as before), 10 for main, macro and uw (8-bit output is not
+                              proven on their paths yet)
+  --raw FILE                  also keep the Bayer frame the picture was made from: one byte per
+                              pixel with --bits 8, 16-bit little-endian (0..1023) with --bits 10
+  --rotate 0|90|180|270       rotate the picture
+  --max-frame-time SECONDS    longest frame the search may use (default 0.5)
+  --flash                     torch LED on for the search and the picture (rear cameras)
+  --focus N                   main camera: lens position 0..1023 held during the capture
+  --focus-sweep A:B:STEP      main camera: one frame per lens position at a fixed exposure,
+                              prints the sharpness of each, writes the sharpest to OUT
+
+The picture has half the sensor resolution: every 2x2 Bayer cell becomes one
+pixel (front 2104x1560, depth 800x600, main 2000x1500, macro 800x600,
+uw 1632x1224). There is no ISP: exposure is found by taking test frames, white
+balance is grey-world, no lens shading or noise handling.
+
+front and uw share one CSI port. In a device tree with the "csi2-mux" entity
+this tool switches the mux to the camera it is asked for; in a tree without
+it only the camera the tree links can be used.
+"""
+import argparse
+import os
+import subprocess
+import sys
+import time
+
+import numpy as np
+from PIL import Image
+
+MEDIA = "/dev/media0"
+SENINF = "1a040000.csi"
+MUX = "csi2-mux"        # video-mux in front of seninf pad 2 (only in a tree that has it)
+TORCH = "/sys/class/leds/white:torch/brightness"
+CAMS = {
+    # bits: default output of the video node; fcc: its fourcc for 8 and for 10 bits
+    # black: black level of 1023. front measured; depth = the sensor's default target; uw = the
+    #   level of the "black" bar of its test pattern; main and macro assumed (not measured)
+    # gain_unit: control value of gain 1.0; gain_max: highest value the search uses
+    # exposure runs from exp_min to height + vertical blanking - exp_margin (driver limits)
+    # mux_pad: sink pad of the csi2-mux this sensor is on; lens: entity of its focus coil
+    "front": dict(sensor="ov13b10_merlin 4-0036", pad=2, sv="1a051000", mux_pad=0,
+                  code="SGRBG10_1X10", fcc={8: "GRBG", 10: "BA10"}, size=(4208, 3120),
+                  bayer="grbg", bits=8, black=64, gain_unit=128, gain_max=1984,
+                  vblank_def=76, vblank_max=29647, exp_min=8, exp_margin=8),
+    "depth": dict(sensor="ov2680 4-0010", pad=0, sv="1a050000",
+                  code="SBGGR10_1X10", fcc={8: "BA81", 10: "BG10"}, size=(1600, 1200),
+                  bayer="bggr", bits=8, black=16, gain_unit=16, gain_max=248,
+                  vblank_def=94, vblank_max=64335, exp_min=8, exp_margin=8),
+    "main":  dict(sensor="s5kgm1 2-0010", pad=1, sv="1a052000", lens="dw9719 2-000c",
+                  code="SGRBG10_1X10", fcc={8: "GRBG", 10: "BA10"}, size=(4000, 3000),
+                  bayer="grbg", bits=10, black=64, gain_unit=32, gain_max=512,
+                  vblank_def=194, vblank_max=62535, exp_min=5, exp_margin=5),
+    "macro": dict(sensor="gc02m1 4-0037", pad=3, sv="1a053000",
+                  code="SRGGB10_1X10", fcc={8: "RGGB", 10: "RG10"}, size=(1600, 1200),
+                  bayer="rggb", bits=10, black=64, gain_unit=64, gain_max=768,
+                  vblank_def=76, vblank_max=15183, exp_min=4, exp_margin=16),
+    "uw":    dict(sensor="s5k4h7 2-002d", pad=2, sv="1a051000", mux_pad=1,
+                  code="SGRBG10_1X10", fcc={8: "GRBG", 10: "BA10"}, size=(3264, 2448),
+                  bayer="grbg", bits=10, black=64, gain_unit=32, gain_max=512,
+                  vblank_def=82, vblank_max=63090, exp_min=4, exp_margin=4),
+}
+TARGET = 50.0           # mean of green above black, of 255
+SETTLE = 0.05           # seconds for the lens to reach a new position
+TMP = "/tmp/camera-photo.%d.raw" % os.getpid()
+
+
+def run(*cmd, timeout=60):
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    if r.returncode != 0:
+        sys.exit("%s failed (%d): %s" % (" ".join(cmd[:3]), r.returncode,
+                                         (r.stderr or r.stdout).strip()[-300:]))
+    return r.stdout
+
+
+def find(name):
+    """device node of a media entity, or None if the graph has no such entity"""
+    r = subprocess.run(["media-ctl", "-d", MEDIA, "-e", name], capture_output=True, text=True)
+    path = r.stdout.strip()
+    return path if r.returncode == 0 and path.startswith("/dev/") else None
+
+
+def entity(name):
+    path = find(name)
+    if not path:
+        sys.exit("no '%s' in the media graph: are the camera drivers loaded (camera-up), and "
+                 "does this device tree link that camera?" % name)
+    return path
+
+
+def select(c, fmt):
+    """point the csi2-mux at this camera (a tree without the mux links one of the two itself)"""
+    if "mux_pad" in c and find(MUX):
+        # only one sink link of the mux may be enabled: switch the other one off first
+        for o in CAMS.values():
+            if o is not c and "mux_pad" in o:
+                run("media-ctl", "-d", MEDIA, "-l",
+                    '"%s":0 -> "%s":%d [0]' % (o["sensor"], MUX, o["mux_pad"]))
+        run("media-ctl", "-d", MEDIA, "-l",
+            '"%s":0 -> "%s":%d [1]' % (c["sensor"], MUX, c["mux_pad"]))
+        # the source pad of the mux follows its active sink pad
+        run("media-ctl", "-d", MEDIA, "-V", '"%s":%d %s' % (MUX, c["mux_pad"], fmt))
+
+
+def setup(c, bits):
+    w, h = c["size"]
+    fmt = "[fmt:%s/%dx%d]" % (c["code"], w, h)
+    sd = entity(c["sensor"])
+    vid = entity("%s.camsv video stream" % c["sv"])
+    run("media-ctl", "-d", MEDIA, "-V", '"%s":0 %s' % (c["sensor"], fmt))
+    select(c, fmt)
+    run("media-ctl", "-d", MEDIA, "-V", '"%s":%d %s' % (SENINF, c["pad"], fmt))
+    run("media-ctl", "-d", MEDIA, "-V", '"%s.camsv":0 %s' % (c["sv"], fmt))
+    run("v4l2-ctl", "-d", sd, "-c", "test_pattern=0")
+    run("v4l2-ctl", "-d", vid,
+        "--set-fmt-video=width=%d,height=%d,pixelformat=%s" % (w, h, c["fcc"][bits]))
+    out = run("v4l2-ctl", "-d", vid, "--get-fmt-video")
+    bpl = int([l for l in out.splitlines() if "Bytes per Line" in l][0].split(":")[1])
+    return sd, vid, bpl
+
+
+def split(c, total, max_vblank):
+    """total = exposure lines x gain factor -> (vertical blanking, exposure, gain value)"""
+    h = c["size"][1]
+    gmax = c["gain_max"] / c["gain_unit"]
+    exp_fast = h + c["vblank_def"] - c["exp_margin"]
+    if total <= exp_fast:
+        return c["vblank_def"], max(int(total), c["exp_min"]), c["gain_unit"]
+    if total <= exp_fast * gmax:
+        return c["vblank_def"], exp_fast, int(total / exp_fast * c["gain_unit"])
+    exp = min(int(total / gmax), h + max_vblank - c["exp_margin"])
+    return max(exp + c["exp_margin"] - h, c["vblank_def"]), exp, c["gain_max"]
+
+
+def capture(c, sd, vid, bpl, vblank, exposure, gain, frame_time):
+    """one frame as the video node delivers it: height x bytes per line"""
+    h = c["size"][1]
+    # blanking first: it moves the upper limit of the exposure control
+    run("v4l2-ctl", "-d", sd, "-c", "vertical_blanking=%d" % vblank)
+    run("v4l2-ctl", "-d", sd, "-c", "exposure=%d,analogue_gain=%d" % (exposure, gain))
+    if os.path.exists(TMP):
+        os.unlink(TMP)
+    # the first frames after a start still carry the previous settings
+    run("v4l2-ctl", "-d", vid, "--stream-mmap=3", "--stream-skip=3", "--stream-count=1",
+        "--stream-to=" + TMP, timeout=30 + int(8 * frame_time))
+    buf = np.fromfile(TMP, dtype=np.uint8)
+    if buf.size != bpl * h:
+        sys.exit("frame has %d bytes, expected %d" % (buf.size, bpl * h))
+    return buf.reshape(h, bpl)
+
+
+def thin(buf):
+    """every fourth pair of lines (keeps the Bayer pattern): enough to measure brightness"""
+    h, bpl = buf.shape
+    return buf[:h - h % 8].reshape(h // 8, 8, bpl)[:, :2].reshape(-1, bpl)
+
+
+def unpack(c, buf, bits):
+    """lines as delivered -> pixels 0..1023, uint16"""
+    w = c["size"][0]
+    if bits == 8:
+        return buf[:, :w].astype(np.uint16) << 2
+    # 4 pixels in 5 bytes, a little-endian bit stream: pixel k = bits 10k .. 10k+9
+    n5 = (w + 3) // 4
+    b = buf[:, :n5 * 5].astype(np.uint16).reshape(buf.shape[0], n5, 5)
+    px = np.empty((buf.shape[0], n5, 4), dtype=np.uint16)
+    px[:, :, 0] = b[:, :, 0] | ((b[:, :, 1] & 0x03) << 8)
+    px[:, :, 1] = (b[:, :, 1] >> 2) | ((b[:, :, 2] & 0x0f) << 6)
+    px[:, :, 2] = (b[:, :, 2] >> 4) | ((b[:, :, 3] & 0x3f) << 4)
+    px[:, :, 3] = (b[:, :, 3] >> 6) | (b[:, :, 4] << 2)
+    return px.reshape(buf.shape[0], n5 * 4)[:, :w]
+
+
+def planes(c, px):
+    """three colour planes of half resolution, black level removed"""
+    f = px.astype(np.float32) - c["black"]
+    np.clip(f, 0, None, out=f)
+    p = {}
+    for i, ch in enumerate(c["bayer"]):
+        plane = f[i // 2::2, i % 2::2]
+        p[ch] = (p[ch] + plane) / 2 if ch in p else plane
+    return p["r"], p["g"], p["b"]
+
+
+def measure(c, px):
+    """mean of green above black on the 0..255 scale, share of saturated green pixels"""
+    r, g, b = planes(c, px)
+    sub = g[::4, ::4]
+    return float(sub.mean()) / 4, float((sub >= 1000 - c["black"]).mean())
+
+
+def sharpness(c, px):
+    """gradient energy of one green plane in the middle of the frame, over its mean squared"""
+    i = c["bayer"].index("g")
+    g = px[i // 2::2, i % 2::2].astype(np.float32) - c["black"]
+    h, w = g.shape
+    g = g[h // 4:3 * h // 4, w // 4:3 * w // 4]
+    gx = g[:, 1:] - g[:, :-1]
+    gy = g[1:, :] - g[:-1, :]
+    m = max(float(g.mean()), 1.0)
+    return (float((gx * gx).mean()) + float((gy * gy).mean())) / (m * m)
+
+
+def develop(c, px):
+    r, g, b = planes(c, px)
+    white = 1023.0 - c["black"]
+    ok = (g < 0.95 * white) & (r < 0.95 * white) & (b < 0.95 * white)
+    if ok.sum() < 1000:
+        ok = np.ones_like(g, dtype=bool)
+    gm = float(g[ok].mean()) or 1.0
+    kr = min(max(gm / max(float(r[ok].mean()), 0.01), 0.5), 4.0)
+    kb = min(max(gm / max(float(b[ok].mean()), 0.01), 0.5), 4.0)
+    rgb = np.stack([r * kr, g, b * kb], axis=2) / white
+    np.clip(rgb, 0, 1, out=rgb)
+    rgb = np.where(rgb <= 0.0031308, rgb * 12.92, 1.055 * np.power(rgb, 1 / 2.4) - 0.055)
+    return (rgb * 255 + 0.5).astype(np.uint8), kr, kb
+
+
+def torch(on):
+    try:
+        with open(TORCH, "w") as f:
+            f.write("1" if on else "0")
+    except OSError as e:
+        if on:
+            sys.exit("--flash: cannot write %s: %s" % (TORCH, e))
+
+
+def focus(lens, pos):
+    run("v4l2-ctl", "-d", lens, "-c", "focus_absolute=%d" % pos)
+    time.sleep(SETTLE)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("camera", choices=sorted(CAMS))
+    ap.add_argument("out")
+    ap.add_argument("--exposure", type=int)
+    ap.add_argument("--gain", type=int)
+    ap.add_argument("--bits", type=int, choices=(8, 10))
+    ap.add_argument("--raw")
+    ap.add_argument("--rotate", type=int, default=0, choices=(0, 90, 180, 270))
+    ap.add_argument("--max-frame-time", type=float, default=0.5)
+    ap.add_argument("--flash", action="store_true")
+    ap.add_argument("--focus", type=int)
+    ap.add_argument("--focus-sweep", metavar="A:B:STEP")
+    a = ap.parse_args()
+    c = CAMS[a.camera]
+    bits = a.bits or c["bits"]
+    sweep = None
+    if a.focus_sweep:
+        lo, hi, step = (int(v) for v in a.focus_sweep.split(":"))
+        sweep = list(range(lo, hi + 1, step))
+    lens = lens_fd = None
+    if a.focus is not None or sweep:
+        if "lens" not in c:
+            sys.exit("the %s camera has no focus coil" % a.camera)
+        lens = entity(c["lens"])
+    sd, vid, bpl = setup(c, bits)
+    h = c["size"][1]
+    lps = (h + c["vblank_def"]) * 30.0           # sensor lines per second (30 fps by default)
+    max_vblank = int(a.max_frame_time * lps) - h
+    max_vblank = min(max(max_vblank, c["vblank_def"]), c["vblank_max"])
+    rc = 0
+
+    try:
+        if lens:
+            # the coil is powered only while its node is open, and parks at 0 when it is closed
+            lens_fd = os.open(lens, os.O_RDWR)
+            focus(lens, a.focus if a.focus is not None else sweep[len(sweep) // 2])
+        if a.flash:
+            torch(True)
+        if a.exposure or a.gain:
+            exposure = a.exposure or (h + c["vblank_def"] - c["exp_margin"])
+            gain = a.gain or c["gain_unit"]
+            vblank = max(exposure + c["exp_margin"] - h, c["vblank_def"])
+            buf = capture(c, sd, vid, bpl, vblank, exposure, gain, (h + vblank) / lps)
+            mean, sat = measure(c, unpack(c, thin(buf), bits))
+        else:
+            total = float(h)                     # one frame height at gain 1 as a start
+            total_max = (h + max_vblank - c["exp_margin"]) * c["gain_max"] / c["gain_unit"]
+            for step in range(8):
+                vblank, exposure, gain = split(c, total, max_vblank)
+                buf = capture(c, sd, vid, bpl, vblank, exposure, gain, (h + vblank) / lps)
+                mean, sat = measure(c, unpack(c, thin(buf), bits))
+                used = exposure * gain / c["gain_unit"]
+                print("  try %d: exposure %d lines, gain %.1fx, %.2f s per frame -> green mean %.1f, "
+                      "%.1f%% saturated" % (step + 1, exposure, gain / c["gain_unit"],
+                                            (h + vblank) / lps, mean, 100 * sat))
+                ratio = TARGET / max(mean, 0.5)
+                if 0.8 <= ratio <= 1.25:
+                    break
+                if ratio > 1 and used >= total_max * 0.99:
+                    print("  the scene is darker than the longest allowed exposure can show")
+                    break
+                if ratio < 1 and used <= c["exp_min"]:
+                    break
+                total = min(max(used * min(max(ratio, 1 / 8), 8), c["exp_min"]), total_max)
+        if sweep:
+            best = None
+            scores = []
+            for pos in sweep:
+                focus(lens, pos)
+                b = capture(c, sd, vid, bpl, vblank, exposure, gain, (h + vblank) / lps)
+                px = unpack(c, b, bits)
+                s = sharpness(c, px)
+                scores.append(s)
+                print("  focus %4d: sharpness %.6f, green mean %.1f" % (pos, s, measure(c, px)[0]))
+                if best is None or s > best[0]:
+                    best = (s, pos, b)
+            buf = best[2]
+            flat = min(scores) > 0 and max(scores) / min(scores) < 1.2
+            print("focus sweep: sharpest at %d, %.2f times the least sharp position: %s"
+                  % (best[1], max(scores) / max(min(scores), 1e-12),
+                     "FAIL, sharpness does not follow the focus control" if flat else "PASS"))
+            rc = 4 if flat else 0
+        px = unpack(c, buf, bits)
+        rgb, kr, kb = develop(c, px)
+        img = Image.fromarray(rgb)
+        if a.rotate:
+            img = img.rotate(-a.rotate, expand=True)
+        img.save(a.out, quality=92)
+        if a.raw:
+            if bits == 8:
+                (px >> 2).astype(np.uint8).tofile(a.raw)
+            else:
+                px.astype("<u2").tofile(a.raw)
+        print("%s: %dx%d, exposure %d lines, gain %.1fx, green mean %.1f of 255, "
+              "white balance R x%.2f B x%.2f" % (a.out, img.width, img.height, exposure,
+                                                 gain / c["gain_unit"], mean, kr, kb))
+    finally:
+        if a.flash:
+            torch(False)
+        if lens_fd is not None:
+            os.close(lens_fd)
+        if os.path.exists(TMP):
+            os.unlink(TMP)
+        # back to the defaults, so that a later 30 fps stream is not slowed down
+        subprocess.run(["v4l2-ctl", "-d", sd, "-c", "vertical_blanking=%d" % c["vblank_def"]],
+                       capture_output=True)
+    sys.exit(rc)
+
+
+if __name__ == "__main__":
+    main()

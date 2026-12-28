@@ -1,0 +1,3 @@
+# screen-idle: backlight off after IDLE seconds without touch or key (0 = never); on level 0..2047
+IDLE=60
+BRIGHTNESS=200

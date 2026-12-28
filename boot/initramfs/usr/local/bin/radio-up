@@ -1,0 +1,51 @@
+#!/bin/sh
+# Loads the WiFi/BT stack step by step and stops at the first step that fails.
+# Everything it prints, plus the kernel log of each step, goes to /tmp/radio-up.log.
+#   radio-up            all steps
+#   radio-up modules    stop after loading the modules
+#   radio-up power      stop after CONNSYS power-on (patch download)
+# Extra module options: WMT_OPTS="port_addr0_pda=-1" SHIM_OPTS="emimpu=0" radio-up
+MODS=/lib/modules/radio
+LOG=/tmp/radio-up.log
+STOP=${1:-all}
+
+step() {
+	echo "=== $*" | tee -a $LOG
+	echo "radio-up: $*" > /dev/kmsg
+}
+fail() {
+	echo "FAILED: $*" | tee -a $LOG
+	dmesg | tail -n 60 >> $LOG
+	echo "kernel log tail is in $LOG; full log: dmesg"
+	exit 1
+}
+
+: > $LOG
+step "modules"
+insmod $MODS/wifiport_shim.ko $SHIM_OPTS || fail "wifiport_shim"
+insmod $MODS/btif.ko || fail "btif"
+insmod $MODS/wmt_drv.ko $WMT_OPTS || fail "wmt_drv"
+insmod $MODS/wmt_chrdev_wifi.ko || fail "wmt_chrdev_wifi"
+insmod $MODS/wlan_drv_gen4m.ko $WLAN_OPTS || fail "wlan_drv_gen4m"
+lsmod | tee -a $LOG
+[ "$STOP" = modules ] && exit 0
+
+step "WMT init, BTIF mode, patch list"
+wmt_loader 2>&1 | tee -a $LOG
+[ -e /dev/stpwmt ] || fail "no /dev/stpwmt after wmt_loader"
+
+step "CONNSYS power on (downloads the MCU patch)"
+wmt_loader --on 2>&1 | tee -a $LOG
+dmesg | grep -i -E "EMI MPU|wmt_core.*fail|patch|hw ver|chip id|WMT-CORE.*E\]" | tail -n 30 | tee -a $LOG
+[ "$STOP" = power ] && exit 0
+
+step "WiFi on"
+wmt_loader --wifi-on 2>&1 | tee -a $LOG
+sleep 2
+ip link show wlan0 > /dev/null 2>&1 || fail "no wlan0"
+ip link show wlan0 | tee -a $LOG
+
+step "scan"
+ip link set wlan0 up 2>&1 | tee -a $LOG
+iw dev wlan0 scan 2>&1 | grep -E "^BSS|SSID:|signal:" | head -n 40 | tee -a $LOG
+echo "done. To join a network: wpa_passphrase SSID PASSWORD > /tmp/w.conf; wpa_supplicant -B -i wlan0 -c /tmp/w.conf; udhcpc -i wlan0"

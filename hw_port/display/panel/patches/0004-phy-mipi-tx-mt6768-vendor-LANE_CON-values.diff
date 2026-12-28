@@ -1,0 +1,33 @@
+--- a/drivers/phy/mediatek/phy-mtk-mipi-dsi-mt8183.c	2026-12-12 00:26:37
++++ b/drivers/phy/mediatek/phy-mtk-mipi-dsi-mt8183.c	2026-12-12 00:26:38
+@@ -136,10 +136,14 @@
+ 	struct mtk_mipi_tx *mipi_tx = phy_get_drvdata(phy);
+ 	void __iomem *base = mipi_tx->regs;
+ 
+-	/* BG_LPF_EN / BG_CORE_EN */
+-	writel(RG_DSI_PAD_TIEL_SEL | RG_DSI_BG_CORE_EN, base + MIPITX_LANE_CON);
+-	usleep_range(30, 100);
+-	writel(RG_DSI_BG_CORE_EN | RG_DSI_BG_LPF_EN, base + MIPITX_LANE_CON);
++	/*
++	 * TEST for MT6768: the values every MediaTek vendor driver of this
++	 * MIPI TX generation writes (mt6768 ddp_dsi.c:1416-1420): bits 29:16
++	 * all set, 1 ms between the two writes, BG_LPF_EN left 0.
++	 */
++	writel(0x3fff0180, base + MIPITX_LANE_CON);
++	usleep_range(1000, 1100);
++	writel(0x3fff0080, base + MIPITX_LANE_CON);
+ 
+ 	/* Switch OFF each Lane */
+ 	mtk_phy_clear_bits(base + MIPITX_D0_SW_CTL_EN, DSI_SW_CTL_EN);
+@@ -168,8 +172,9 @@
+ 	mtk_phy_set_bits(base + MIPITX_D3_SW_CTL_EN, DSI_SW_CTL_EN);
+ 	mtk_phy_set_bits(base + MIPITX_CK_SW_CTL_EN, DSI_SW_CTL_EN);
+ 
+-	writel(RG_DSI_PAD_TIEL_SEL | RG_DSI_BG_CORE_EN, base + MIPITX_LANE_CON);
+-	writel(RG_DSI_PAD_TIEL_SEL, base + MIPITX_LANE_CON);
++	/* TEST for MT6768: vendor values (mt6768 ddp_dsi.c:1769-1772) */
++	writel(0x3fff0180, base + MIPITX_LANE_CON);
++	writel(0x3fff0100, base + MIPITX_LANE_CON);
+ }
+ 
+ const struct mtk_mipitx_data mt8183_mipitx_data = {

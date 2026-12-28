@@ -1,0 +1,13 @@
+--- a/sound/soc/mediatek/mt6768/mt6768-dai-hostless.c	2026-12-13 01:48:09
++++ b/sound/soc/mediatek/mt6768/mt6768-dai-hostless.c	2026-12-13 01:48:09
+@@ -19,6 +19,10 @@
+ 	{"ADDA_DL_CH1", "PCM_2_CAP_CH1 Switch", "Hostless Speech DL"},
+ 	{"ADDA_DL_CH2", "PCM_2_CAP_CH1 Switch", "Hostless Speech DL"},
+ 	{"ADDA_DL_CH2", "PCM_2_CAP_CH2 Switch", "Hostless Speech DL"},
++	/* speakerphone: modem downlink to I2S3 (external speaker amplifier), as the vendor routes */
++	{"I2S3_CH1", "PCM_2_CAP_CH1 Switch", "Hostless Speech DL"},
++	{"I2S3_CH2", "PCM_2_CAP_CH1 Switch", "Hostless Speech DL"},
++	{"I2S3_CH2", "PCM_2_CAP_CH2 Switch", "Hostless Speech DL"},
+ 	{"PCM_2_PB_CH1", "ADDA_UL_CH1 Switch", "Hostless Speech DL"},
+ 	{"PCM_2_PB_CH2", "ADDA_UL_CH2 Switch", "Hostless Speech DL"},
+ 

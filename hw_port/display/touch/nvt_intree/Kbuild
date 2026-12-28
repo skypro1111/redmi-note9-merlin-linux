@@ -1,0 +1,11 @@
+# Out-of-tree build of the touch driver that is already in the kernel tree
+# (drivers/input/touchscreen/novatek-nvt-ts-{core,spi}.c, tree at 00a2742ca),
+# sources unchanged. The kernel config has
+#   # CONFIG_TOUCHSCREEN_NOVATEK_NVT_TS_SPI is not set
+# so the kernel itself does not carry it.
+# -DDEBUG turns the driver's dev_dbg() lines on (the kernel has no dynamic
+# debug): "Detected 1080x2340 touchscreen with 10 max touches" is the proof
+# that the firmware runs and answers.
+ccflags-y := -DDEBUG
+obj-m += novatek-nvt-ts-core.o
+obj-m += novatek-nvt-ts-spi.o

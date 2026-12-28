@@ -1,0 +1,40 @@
+# Out-of-tree build of the GPS and FM character-device drivers of the MediaTek connsys stack
+# (gps_drv.ko, fmradio_drv.ko) for the mt6768-mainline kernel. They sit on top of wmt_drv.ko from
+# radio_port and use only its exported symbols.
+#
+# Layout of the build directory (made by ../build.sh, nothing here is edited by hand):
+#   snap/   headers of the radio port: connectivity/common, btif/common/inc and shim/include from
+#           the git baseline of /src/port, plus radio_port/compat; and Module.symvers of the last
+#           radio_port build (for the wmt_drv symbols)
+#   gps/    vendor connectivity/gps/{stp_chrdev_gps.c,fw_log_gps.c,gps.h} + gps/Kbuild
+#   fm/     vendor connectivity/fmradio + fm/Kbuild
+#
+# The flags below are the ones radio_port/Kbuild gives to wmt_drv, so both sides see the same
+# headers and structures.
+
+SNAP := $(src)/snap
+
+subdir-ccflags-y += -include $(SNAP)/shim/include/port_compat.h
+subdir-ccflags-y += -include $(SNAP)/shim/include/port_compat74.h
+subdir-ccflags-y += -I$(SNAP)/shim/include
+subdir-ccflags-y += -I$(SNAP)/shim/include/mt-plat
+subdir-ccflags-y += -I$(SNAP)/shim/include/mach
+subdir-ccflags-y += -I$(SNAP)/shim/include/mt6768
+subdir-ccflags-y += -I$(SNAP)/btif/common/inc
+subdir-ccflags-y += -I$(SNAP)/connectivity/common
+subdir-ccflags-y += -I$(SNAP)/connectivity/common/common_main/include
+subdir-ccflags-y += -I$(SNAP)/connectivity/common/common_main/linux/include
+subdir-ccflags-y += -I$(SNAP)/connectivity/common/common_main/core/include
+subdir-ccflags-y += -I$(SNAP)/connectivity/common/common_main/platform/include
+subdir-ccflags-y += -I$(SNAP)/connectivity/common/debug_utility
+
+# Kconfig symbols the C code tests with #ifdef (as in radio_port/Kbuild)
+subdir-ccflags-y += -DCONFIG_MTK_COMBO -DCONFIG_MTK_COMBO_CHIP_CONSYS_6768
+subdir-ccflags-y += -DCONFIG_MTK_BTIF -DCONFIG_MTK_COMBO_WIFI
+subdir-ccflags-y += -DCONFIG_MTK_CONNSYS_DEDICATED_LOG_PATH
+subdir-ccflags-y += -DCONFIG_MTK_WCN_ARM64 -DWMT_IDC_SUPPORT=0
+subdir-ccflags-y += -DMTK_WCN_WMT_STP_EXP_SYMBOL_ABSTRACT
+subdir-ccflags-y += -Wno-error
+
+obj-m += gps/
+obj-m += fm/

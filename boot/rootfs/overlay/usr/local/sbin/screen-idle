@@ -1,0 +1,67 @@
+#!/usr/bin/python3
+# Screen sleep for the console: the backlight goes off after IDLE seconds without input and
+# comes back on a touch, a volume key or the power key. A short power-key press while the
+# screen is on puts it to sleep at once (logind ignores short presses, see logind.conf.d/power-key.conf;
+# a long press still powers off).
+#
+# Only the backlight is switched: the touchscreen is built into the panel (in-cell), so with the
+# panel itself off (fb0 blank / DPMS) it would not see a tap.
+# Settings in /etc/default/screen-idle: IDLE (s, 0 = never), BRIGHTNESS (on level).
+import os, select, struct, time, glob
+
+def conf():
+    c = {"IDLE": "60", "BRIGHTNESS": "200"}
+    try:
+        for l in open("/etc/default/screen-idle"):
+            l = l.strip()
+            if "=" in l and not l.startswith("#"):
+                k, v = l.split("=", 1); c[k.strip()] = v.strip().strip('"')
+    except OSError:
+        pass
+    return int(c["IDLE"]), int(c["BRIGHTNESS"])
+
+IDLE, BRIGHT = conf()
+BL = (glob.glob("/sys/class/backlight/*/brightness") or [None])[0]
+NAMES = {"mtk-pmic-keys": "power", "mt6779-keypad": "keys", "spi0.0": "touch"}
+EV_KEY, KEY_POWER = 1, 116
+FMT = "llHHi"; SZ = struct.calcsize(FMT)
+
+def setbl(v):
+    if BL:
+        with open(BL, "w") as f: f.write(str(v))
+
+devs = {}          # fd -> kind
+def scan():
+    have = {os.readlink("/proc/self/fd/%d" % fd) for fd in devs}
+    for e in glob.glob("/sys/class/input/event*"):
+        try: name = open(e + "/device/name").read().strip()
+        except OSError: continue
+        node = "/dev/input/" + os.path.basename(e)
+        if name in NAMES and node not in have:
+            try: devs[os.open(node, os.O_RDONLY | os.O_NONBLOCK)] = NAMES[name]
+            except OSError: pass
+
+on = True; last = time.monotonic(); lastscan = 0
+setbl(BRIGHT)
+while True:
+    now = time.monotonic()
+    if now - lastscan > 10: scan(); lastscan = now
+    t = 10.0
+    if on and IDLE > 0: t = max(0.1, min(t, last + IDLE - now))
+    r, _, _ = select.select(list(devs), [], [], t)
+    now = time.monotonic()
+    for fd in r:
+        try: data = os.read(fd, SZ * 64)
+        except OSError:
+            os.close(fd); devs.pop(fd, None); continue
+        kind = devs[fd]
+        for i in range(0, len(data) - SZ + 1, SZ):
+            _, _, typ, code, val = struct.unpack_from(FMT, data, i)
+            if kind == "power" and typ == EV_KEY and code == KEY_POWER and val == 1:
+                if on: setbl(0); on = False
+                else: setbl(BRIGHT); on = True; last = now
+            elif kind != "power" and typ != 0:
+                if not on: setbl(BRIGHT); on = True
+                last = now
+    if on and IDLE > 0 and now - last >= IDLE:
+        setbl(0); on = False

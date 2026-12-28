@@ -1,0 +1,105 @@
+# SPDX-License-Identifier: GPL-2.0
+# Out-of-tree build of the MediaTek ECCCI stack (Samsung SM-A055F 6.6 vendor
+# tree, MT6768, modem generation 93) against mainline 7.4.
+# One M= tree, so that modpost sees the exports between the modules.
+# The vendor Makefiles are not used (they need DEVICE_MODULES_PATH and vendor
+# CONFIG_ symbols); they stay in the tree untouched for reference.
+#
+# Modules:
+#   ccci_util_lib.ko    boot-argument/tag parsing, image info, smem layout
+#   ccci_md_all.ko      core, buffer manager, port layer, FSM, platform (power)
+#   ccci_ccif.ko        CCIF HIF (control path on generation 93) + ring buffer
+#   ccci_cldma.ko       CLDMA HIF (network path on generation 93)
+#   ccmni.ko            network devices ccmni0..
+#   ccci_auxadc.ko      "mediatek,md_auxadc" io-channel lookup for the RPC port
+#   ccci_compat_stubs.ko  OUR file: fake versions of vendor APIs (see NOTES.md)
+# Left out on purpose: ccci_dpmaif.ko (generation 95 and later),
+# ccci_fsm_scp.ko (needs the vendor SCP IPI stack), cpif.ko (Samsung S-RIL).
+
+CCCI_TOP := $(src)
+
+ccflags-y += -I$(CCCI_TOP)/compat/include
+ccflags-y += -include $(CCCI_TOP)/compat/ccci_compat.h
+ccflags-y += -I$(CCCI_TOP)/include
+ccflags-y += -I$(CCCI_TOP)/eccci
+ccflags-y += -I$(CCCI_TOP)/eccci/inc
+ccflags-y += -I$(CCCI_TOP)/eccci/hif
+ccflags-y += -I$(CCCI_TOP)/eccci/fsm
+ccflags-y += -I$(CCCI_TOP)/eccci/port
+ccflags-y += -I$(CCCI_TOP)/eccci/udc
+ccflags-y += -I$(CCCI_TOP)/eccci/udc/udc_lib_inc
+ccflags-y += -I$(CCCI_TOP)/ccmni
+ccflags-y += -I$(CCCI_TOP)/ccci_util
+
+# what the vendor Makefiles pass for CONFIG_MTK_ECCCI_DRIVER=m and
+# CONFIG_MTK_NET_CCMNI=m
+ccflags-y += -DCCCI_KMODULE_ENABLE
+ccflags-y += -DCCCI_CCMNI_MODULE
+ccflags-y += -DMET_USER_EVENT_SUPPORT
+
+obj-m += ccci_compat_stubs.o
+ccci_compat_stubs-y := compat/ccci_stubs.o compat/ccci_md1_pwr.o
+
+obj-m += ccci_util_lib.o
+ccci_util_lib-y := ccci_util/ccci_util_lib_fo.o \
+	ccci_util/ccci_util_lib_load_img.o \
+	ccci_util/ccci_util_lib_sys.o \
+	ccci_util/ccci_private_log.o \
+	ccci_util/ccci_util_lib_main.o \
+	ccci_util/ccci_util_ld_md_errno.o \
+	ccci_util/ccci_util_broadcast.o \
+	ccci_util/ccci_util_pin_broadcast.o \
+	ccci_util/ccci_util_sib.o \
+	ccci_util/ccci_util_lib_reserved_mem.o \
+	ccci_util/ccci_util_md_rat.o \
+	ccci_util/ccci_util_boot_args.o \
+	ccci_util/ccci_util_img_parsing.o \
+	ccci_util/ccci_util_md_mem.o
+
+obj-m += ccci_auxadc.o
+ccci_auxadc-y := eccci/ccci_auxadc.o compat/ccci_auxadc_ns.o
+
+obj-m += ccci_md_all.o
+ccci_md_all-y := eccci/ccci_core.o eccci/ccci_bm.o eccci/ccci_modem.o \
+	eccci/udc/udc.o \
+	eccci/hif/ccci_hif.o
+ccci_md_all-y += eccci/port/port_cfg.o \
+	eccci/port/port_char.o \
+	eccci/port/port_tty.o \
+	eccci/port/port_ctlmsg.o \
+	eccci/port/port_udc.o \
+	eccci/port/port_ipc.o \
+	eccci/port/port_poller.o \
+	eccci/port/port_proxy.o \
+	eccci/port/port_rpc.o \
+	eccci/port/port_smem.o \
+	eccci/port/port_sysmsg.o \
+	eccci/port/ccci_swtp.o \
+	eccci/port/port_kernel_interface.o
+ccci_md_all-y += eccci/fsm/ccci_fsm.o \
+	eccci/fsm/ccci_fsm_ioctl.o \
+	eccci/fsm/ccci_fsm_monitor.o \
+	eccci/fsm/ccci_fsm_poller.o \
+	eccci/fsm/ccci_fsm_ee.o \
+	eccci/fsm/ccci_fsm_sys.o \
+	eccci/fsm/mdee_dumper_v1.o \
+	eccci/fsm/mdee_dumper_v2.o \
+	eccci/fsm/mdee_dumper_v3.o \
+	eccci/fsm/mdee_dumper_v5.o \
+	eccci/fsm/mdee_dumper_v6.o \
+	eccci/fsm/modem_sys1.o \
+	eccci/fsm/md_sys1_platform.o \
+	eccci/fsm/ap_md_reg_dump.o \
+	eccci/fsm/ap_md_reg_dump_gen93.o \
+	eccci/fsm/ap_md_reg_dump_gen95.o \
+	eccci/fsm/ap_md_reg_dump_gen97.o \
+	eccci/fsm/ap_md_mem.o
+
+obj-m += ccci_ccif.o
+ccci_ccif-y := eccci/hif/ccci_ringbuf.o eccci/hif/ccci_hif_ccif.o
+
+obj-m += ccci_cldma.o
+ccci_cldma-y := eccci/hif/ccci_cldma_plat.o eccci/hif/ccci_hif_cldma.o
+
+obj-m += ccmni.o
+ccmni-y := ccmni/ccmni.o

@@ -1,0 +1,47 @@
+--- mainline_boot/rootfs/overlay/usr/local/bin/camera-test	2026-12-12 01:15:13
++++ hw_port/cam_integ/tools/camera-test	2026-12-12 02:01:23
+@@ -5,27 +5,41 @@
+ #   depth: OV2680  -> seninf pad 0 -> pad 4 -> CAMSV@1a050000
+ #   main:  S5KGM1  -> seninf pad 1 -> pad 6 -> CAMSV@1a052000   (needs the "hw" device tree)
+ #   macro: GC02M1  -> seninf pad 3 -> pad 7 -> CAMSV@1a053000   (needs the "hw" device tree)
+-#   uw:    S5K4H7  -> seninf pad 2 (shared with front): only with a tree that links it instead of front
++#   uw:    S5K4H7  -> seninf pad 2 (shared with front): with the "mux" device tree, or with a tree
++#          that links it instead of front
++# With the "mux" tree front and uw both end in the entity "csi2-mux" (pads 0 and 1), whose pad 2
++# feeds seninf pad 2. The script then enables the link of the camera asked for (the other one is
++# switched off first: the mux refuses a second active input) and sets the format on the mux input.
++# Enabling the link is what moves the MIPI switch (GPIO4). Not possible while pad 2 is streaming.
+ # Test pattern 0 = live picture; colour bars are 1 for front, depth and macro, 2 for main and uw.
+ # BITS=8 camera-test ...  8-bit Bayer output (top 8 bits, rounded) instead of the packed 10-bit one
+ # Exit code: that of v4l2-ctl (124 = killed by the timeout); 3 when v4l2-ctl returned 0 but fewer
+ # frames arrived than asked for (v4l2-ctl returns 0 when the stream could not be started).
+ CAM=${1:-front}; PAT=${2:-1}; N=${3:-2}; OUT=${4:-/tmp/$CAM.raw}
+ case $CAM in
+-front) SENSOR="ov13b10_merlin 4-0036"; PAD=2; SV=1a051000; CODE=SGRBG10_1X10; FCC=BA10; SIZE=${5:-4208x3120} ;;
++front) SENSOR="ov13b10_merlin 4-0036"; PAD=2; SV=1a051000; CODE=SGRBG10_1X10; FCC=BA10; SIZE=${5:-4208x3120}
++       MUXPAD=0; OTHER="s5k4h7 2-002d"; OTHERPAD=1 ;;
+ depth) SENSOR="ov2680 4-0010"; PAD=0; SV=1a050000; CODE=SBGGR10_1X10; FCC=BG10; SIZE=${5:-1600x1200} ;;
+ main)  SENSOR="s5kgm1 2-0010"; PAD=1; SV=1a052000; CODE=SGRBG10_1X10; FCC=BA10; SIZE=${5:-4000x3000} ;;
+ macro) SENSOR="gc02m1 4-0037"; PAD=3; SV=1a053000; CODE=SRGGB10_1X10; FCC=RG10; SIZE=${5:-1600x1200} ;;
+-uw)    SENSOR="s5k4h7 2-002d"; PAD=2; SV=1a051000; CODE=SGRBG10_1X10; FCC=BA10; SIZE=${5:-3264x2448} ;;
++uw)    SENSOR="s5k4h7 2-002d"; PAD=2; SV=1a051000; CODE=SGRBG10_1X10; FCC=BA10; SIZE=${5:-3264x2448}
++       MUXPAD=1; OTHER="ov13b10_merlin 4-0036"; OTHERPAD=0 ;;
+ *) echo "unknown camera $CAM"; exit 2 ;;
+ esac
+ if [ "${BITS:-10}" = 8 ]; then case $CAM in front|main|uw) FCC=GRBG ;; depth) FCC=BA81 ;; macro) FCC=RGGB ;; esac; fi
+ W=${SIZE%x*}; H=${SIZE#*x}
+ M=/dev/media0
++MUX=csi2-mux
+ SD=$(media-ctl -d $M -e "$SENSOR")
+ VID=$(media-ctl -d $M -e "$SV.camsv video stream")
+ [ -e "$SD" ] && [ -e "$VID" ] || { echo "$CAM: not in the media graph (sensor driver not bound, or this device tree does not link it)"; exit 2; }
+ media-ctl -d $M -V "\"$SENSOR\":0 [fmt:$CODE/${W}x${H}]" || exit 2
++if [ -n "$MUXPAD" ] && [ -e "$(media-ctl -d $M -e $MUX)" ]; then
++	media-ctl -d $M -l "\"$OTHER\":0 -> \"$MUX\":$OTHERPAD [0]" || { echo "$CAM: cannot switch the mux (is the other camera streaming?)"; exit 2; }
++	media-ctl -d $M -l "\"$SENSOR\":0 -> \"$MUX\":$MUXPAD [1]" || { echo "$CAM: cannot switch the mux"; exit 2; }
++	# the output pad of the mux follows its active input
++	media-ctl -d $M -V "\"$MUX\":$MUXPAD [fmt:$CODE/${W}x${H}]" || exit 2
++fi
+ media-ctl -d $M -V "\"1a040000.csi\":$PAD [fmt:$CODE/${W}x${H}]" || exit 2
+ # the source pad of the CAMSV follows its sink pad
+ media-ctl -d $M -V "\"$SV.camsv\":0 [fmt:$CODE/${W}x${H}]" || exit 2

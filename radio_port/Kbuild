@@ -1,0 +1,61 @@
+# Out-of-tree build of the MediaTek connsys stack (WMT + gen4m WiFi) for the
+# mt6768-mainline kernel. Lives at /src/port/Kbuild inside the Docker volume.
+#
+# Layout of /src/port:
+#   connectivity/  phone's 4.14 drivers/misc/mediatek/connectivity + lancelot patches
+#   btif/          phone's 4.14 drivers/misc/mediatek/btif
+#   shim/          wifiport_shim (replaces MediaTek "connadp") + copied vendor headers
+#
+# The vendor sub-makefiles are kept as they are; this file only feeds them the
+# variables that drivers/misc/mediatek/connectivity/Makefile exports downstream.
+
+PORT := $(src)
+
+# --- what merlin_defconfig selects -------------------------------------------
+export CONFIG_MTK_COMBO := y
+export CONFIG_MTK_COMBO_CHIP := "CONSYS_6768"
+export CONFIG_MTK_PLATFORM := "mt6768"
+export MTK_PLATFORM := mt6768
+export CONFIG_MTK_BTIF := y
+export CONFIG_MTK_COMBO_WIFI := y
+export CONFIG_MTK_CONNSYS_DEDICATED_LOG_PATH := y
+export MTK_CONSYS_ADIE := MT6631
+
+# --- gen4m options (from the downstream connectivity/Makefile) ---------------
+export CONFIG_MTK_COMBO_WIFI_HIF := axi
+export MTK_COMBO_CHIP := CONNAC
+export WLAN_CHIP_ID := 6768
+export MTK_ANDROID_WMT := y
+export MTK_ANDROID_EMI := y
+export ADAPTOR_OPTS := CONNAC
+export WIFI_IP_SET := 1
+export WIFI_ECO_VER := 1
+
+subdir-ccflags-y += -include $(PORT)/shim/include/port_compat.h
+subdir-ccflags-y += -include $(PORT)/shim/include/port_compat74.h
+subdir-ccflags-y += -I$(PORT)/shim/include
+subdir-ccflags-y += -I$(PORT)/shim/include/mt-plat
+subdir-ccflags-y += -I$(PORT)/shim/include/mach
+subdir-ccflags-y += -I$(PORT)/shim/include/mt6768
+subdir-ccflags-y += -I$(PORT)/shim/include/clkbuf_v1
+subdir-ccflags-y += -I$(PORT)/shim/include/ppm_v3
+subdir-ccflags-y += -I$(PORT)/shim/include/spm
+subdir-ccflags-y += -I$(PORT)/btif/common/inc
+subdir-ccflags-y += -I$(PORT)/connectivity/common
+subdir-ccflags-y += -I$(PORT)/connectivity/common/common_main/include
+subdir-ccflags-y += -I$(PORT)/connectivity/common/common_main/linux/include
+subdir-ccflags-y += -I$(PORT)/connectivity/common/debug_utility
+
+# Kconfig symbols the C code tests with #ifdef (not in mainline autoconf.h)
+subdir-ccflags-y += -DCONFIG_MTK_COMBO -DCONFIG_MTK_COMBO_CHIP_CONSYS_6768
+subdir-ccflags-y += -DCONFIG_MTK_BTIF -DCONFIG_MTK_COMBO_WIFI
+subdir-ccflags-y += -DCONFIG_MTK_CONNSYS_DEDICATED_LOG_PATH
+subdir-ccflags-y += -DBTIF_DBG_SUPPORT=0
+subdir-ccflags-y += -Wno-error
+
+obj-m += shim/
+obj-m += btif/common/
+obj-m += connectivity/common/
+obj-m += connectivity/wlan/adaptor/
+obj-m += connectivity/wlan/core/gen4m/
+obj-m += connectivity/bt/mt66xx/legacy/

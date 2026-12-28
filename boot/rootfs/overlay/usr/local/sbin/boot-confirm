@@ -1,0 +1,16 @@
+#!/bin/sh
+# Tells U-Boot that this boot worked: sets its boot counter back to 0 (see uboot_env_setup.sh).
+# "Worked" means somebody can reach the system: ssh is running and either a computer has
+# configured the USB gadget or wlan0 has a link. Otherwise it does nothing and the timer asks
+# again a minute later, so a router outage only delays the confirmation.
+# It touches the saved environment only when that is valid and is ours. Writing a variable into
+# an empty or damaged environment would leave U-Boot with that one variable and no boot command.
+systemctl is-active --quiet ssh || exit 0
+live=
+grep -qx configured /sys/class/udc/*/state 2>/dev/null && live=usb
+[ "$(cat /sys/class/net/wlan0/operstate 2>/dev/null)" = up ] && live="$live wifi"
+[ -n "$live" ] || { echo "not confirmed: no USB host and no WiFi link"; exit 0; }
+cmd=$(fw_printenv -n bootcmd_auto 2>/dev/null) || exit 0
+[ -n "$cmd" ] || exit 0
+[ "$(fw_printenv -n boot_try 2>/dev/null)" = 0 ] && exit 0
+fw_setenv boot_try 0 && echo "boot confirmed (reachable over:$live): boot_try set to 0"

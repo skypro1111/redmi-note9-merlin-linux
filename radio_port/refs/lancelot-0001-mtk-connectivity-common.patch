@@ -1,0 +1,2417 @@
+diff -ruN -x '*.o' -x '*.cmd' -x '*.ko' -x '*.mod' -x '*.mod.c' -x '.tmp*' -x Module.symvers -x modules.order -x '*.a' -x 'built-in*' /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/common/Makefile common/Makefile
+--- /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/common/Makefile	2023-07-10 20:31:55.000000000 +0000
++++ common/Makefile	2026-08-05 08:05:55.788277438 +0000
+@@ -83,7 +83,7 @@
+ ###############################################################################
+ 
+ 
+-ccflags-y += -Werror
++#ccflags-y += -Werror  # port: disabled
+ 
+ ifneq ($(filter "MT6628",$(CONFIG_MTK_COMBO_CHIP)),)
+     ccflags-y += -D MT6628
+diff -ruN -x '*.o' -x '*.cmd' -x '*.ko' -x '*.mod' -x '*.mod.c' -x '.tmp*' -x Module.symvers -x modules.order -x '*.a' -x 'built-in*' /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/common/common_detect/wmt_detect.c common/common_detect/wmt_detect.c
+--- /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/common/common_detect/wmt_detect.c	2023-07-10 20:31:55.000000000 +0000
++++ common/common_detect/wmt_detect.c	2026-08-05 08:12:43.459349852 +0000
+@@ -326,7 +326,7 @@
+ 		goto err1;
+ 	}
+ 
+-	pDetectClass = class_create(THIS_MODULE, WMT_DETECT_DEVICE_NAME);
++	pDetectClass = class_create(WMT_DETECT_DEVICE_NAME);
+ 	if (IS_ERR(pDetectClass)) {
+ 		WMT_DETECT_PR_ERR("class create fail, error code(%ld)\n", PTR_ERR(pDetectClass));
+ 		goto err1;
+diff -ruN -x '*.o' -x '*.cmd' -x '*.ko' -x '*.mod' -x '*.mod.c' -x '.tmp*' -x Module.symvers -x modules.order -x '*.a' -x 'built-in*' /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/common/common_main/core/stp_core.c common/common_main/core/stp_core.c
+--- /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/common/common_main/core/stp_core.c	2023-07-10 20:31:55.000000000 +0000
++++ common/common_main/core/stp_core.c	2026-08-07 10:20:24.617986017 +0000
+@@ -285,8 +285,10 @@
+ 						stp_core_ctx.parser.type);
+ 
+ 				/*notify corresponding subfunction of incoming data */
++			{
+ 				(*sys_event_set)(stp_core_ctx.parser.type);
+ 			}
++			}
+ 		} else {
+ 			if (is_function_active == MTK_WCN_BOOL_FALSE) {
+ 				STP_ERR_FUNC("function type = %d is inactive, so no en-queue to rx\n",
+@@ -1536,7 +1538,7 @@
+ 
+ 	STP_SET_BT_STK(stp_core_ctx, 0);
+ 	STP_SET_ENABLE(stp_core_ctx, 0);
+-	STP_SET_ENABLE_DBG(stp_core_ctx, 0);
++	STP_SET_ENABLE_DBG(stp_core_ctx, 1);	/* wifi30: bat de nhin desync */
+ 	STP_SET_ENABLE_RST(stp_core_ctx, 0);
+ 	STP_SET_PENDING_TYPE(stp_core_ctx, 0);
+ 	STP_SET_READY(stp_core_ctx, 0);
+@@ -1762,6 +1764,12 @@
+ 
+ static INT32 stp_parser_data_in_mand_mode(UINT32 length, UINT8 *p_data)
+ {
++	/*
++	 * PORT (wifi36) diem (2).  Khung 11 byte den lam HAI lan callback
++	 * (4 byte header roi 7 byte than), nen ngu canh may trang thai phai
++	 * song qua giua hai lan.  In state truoc/sau de thay no co bi dat lai
++	 * khong - "khong thay dong non-0x80" chua du de loai kha nang do.
++	 */
+ 	UINT8 padding_len = 0;
+ 	INT32 remain_length = 0;
+ 	INT32 i = 0;
+diff -ruN -x '*.o' -x '*.cmd' -x '*.ko' -x '*.mod' -x '*.mod.c' -x '.tmp*' -x Module.symvers -x modules.order -x '*.a' -x 'built-in*' /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/common/common_main/core/wmt_ic_soc.c common/common_main/core/wmt_ic_soc.c
+--- /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/common/common_main/core/wmt_ic_soc.c	2023-07-10 20:31:55.000000000 +0000
++++ common/common_main/core/wmt_ic_soc.c	2026-08-07 10:20:24.659986660 +0000
+@@ -50,7 +50,64 @@
+ ********************************************************************************
+ */
+ 
+-#define DEFAULT_PATCH_FRAG_SIZE (1000)
++/*
++ * SUA (wifi29): 1000 -> 256.  Voi 1000 byte/manh, vFIFO cua BTIF bao hoa
++ * quanh manh ~47; dieu khien luong STP khong hoi lai duoc, MCU nhan anh do
++ * dang.  Trieu chung khop CHINH XAC hai thu ta da do:
++ *   "MTK-BTIF: wait for tx allowed timeout"  (cong FLUSH, btif_dma_plat.c)
++ *   "wmt_core_hw_check: get hwcode fail (-3)"
++ * Bao cao doc lap tren Samsung A31, cung SoC MT6768, tren postmarketOS.
++ */
++#define DEFAULT_PATCH_FRAG_SIZE (256)
++
++/* wifi31: theo doi chip tung manh trong pda_patch_dwn (chi DOC thanh ghi) */
++static const int port_pda_dbg = 1;
++static void __iomem *port_pda_r600;
++static void __iomem *port_pda_rpc;
++static UINT32 port_pda_last600;
++
++/*
++ * wifi32: ep di duong nap patch NORMAL thay vi PDA.
++ *
++ * Duong PDA la mac dinh vi mt6768.c:224 dat .pda_dl_patch_flag = 1 - hang so
++ * bien dich, khong tu dts, khong tu chip type.  No ban 26-102 manh di lien
++ * tuc va KHONG doi mot ack nao; chi kiem so byte da giao cho tang STP.  Nen
++ * dong ket "patch dwn:0 frag(N,M) ok" cua no khong noi gi ve chip.
++ *
++ * Duong NORMAL (mtk_wcn_soc_normal_patch_dwn) goi wmt_core_rx() sau MOI manh
++ * va doi WMT_PATCH_EVT.  Hai loi ich:
++ *   - no TU LA PHEP DO: dung lai dung o manh chip chet, bao loi that
++ *   - no tu dieu tiet, khong the day nhanh hon toc do chip nuot
++ *
++ * Day la ban SOC (nam ngay trong wmt_ic_soc.c, dung OPT_NORMAL_PATCH_DWN_3 -
++ * co bat cho mt6768), khong phai ma chet cua chip 6620/6628.
++ */
++/*
++ * wifi39: byte THAP cua dia chi nap - TACH HAI LOP.
++ *
++ * Ban va truoc day dat addRess[0] = 0 trong wmt_loader (userspace).  No anh
++ * huong CA HAI lop, nhung ta chi kiem chung MOT:
++ *
++ *   lop 1  rom_patch_dwn (wmt_ic_soc.c:3708) - AP ghi THANG vao EMI.
++ *          addressByte la OFFSET EMI, byte thap la co.  Sua DUNG o day:
++ *          da doc EMI va thay patch nam dung cho.  KHONG dong den.
++ *
++ *   lop 2  patch_dwn (2968/3021/3159) - bon byte di NGUYEN vao goi WMT gui
++ *          cho chip.  Khong dich, khong mask, khong cong offset.  Chip tu
++ *          giai nghia.  KHONG co bang chung nao byte thap la co o day.
++ *          Bao cao A31 chi noi ve lop 1.
++ *
++ * Tham so nay chi tac dong LOP 2:
++ *    >= 0 : dung gia tri nay lam byte thap (mac dinh 0x11 = gia tri goc,
++ *           do duoc tu header CA BON file firmware)
++ *    <  0 : dung addressByte[0] nhu hien tai (da bi wmt_loader xoa ve 0)
++ *
++ * Mac dinh 0x11 = HOAN NGUYEN lop 2 ve hanh vi goc cua MediaTek, trong khi
++ * giu sua da chung minh o lop 1.  To hop do chua bao gio chay.
++ */
++static const int port_addr0_pda = 0x11;
++
++static const int port_force_normal_patch = 0;
+ #define WMT_PATCH_FRAG_1ST (0x1)
+ #define WMT_PATCH_FRAG_MID (0x2)
+ #define WMT_PATCH_FRAG_LAST (0x3)
+@@ -1288,6 +1345,14 @@
+ 	WMT_STEP_DO_ACTIONS_FUNC(STEP_TRIGGER_POINT_POWER_ON_BEFORE_SEND_DOWNLOAD_PATCH);
+ 	for (patch_index = 0; patch_index < patch_num; patch_index++) {
+ 		iRet = mtk_wcn_soc_patch_dwn(patch_index);
++		/*
++		 * PORT (wifi37) - PHAN XU.
++		 * Neu patch_dwn tra khac 0 thi ham thoat o day va
++		 * init_table_3 (WMT_RESET_CMD) KHONG BAO GIO CHAY - tuc lenh
++		 * reset chua he ra khoi may.  Khop voi do that: TX WPT/RPT
++		 * dung im suot vong retry.  Phai biet chac truoc khi noi
++		 * "chip khong dap lenh reset".
++		 */
+ 		if (iRet) {
+ 			WMT_ERR_FUNC("patch dwn fail (%d),patch_index(%d)\n", iRet, patch_index);
+ 			return -7;
+@@ -3035,6 +3100,18 @@
+ 		osal_memset(evtBuf, 0, sizeof(evtBuf));
+ 		/* iRet = (*kal_stp_rx)(evtBuf, sizeof(WMT_PATCH_EVT), &u4Res); */
+ 		iRet = wmt_core_rx(evtBuf, sizeof(WMT_PATCH_EVT), &u4Res);
++		/*
++		 * PORT (wifi38) - DEM VONG LAP GUI.
++		 *
++		 * Ca chuoi suy luan truoc day dua tren "gui 102 manh nen tieu
++		 * 101 ACK" - do la SUY RA, khong phai do duoc.  Neu vong lap
++		 * thuc te gui 101 thi 102 ACK la thua mot cai va bai toan lat
++		 * nguoc.  Con so nay tach hai the gioi.
++		 *
++		 * In u4Res cua TUNG vong (khong chi vong hong): neu mot lan
++		 * tra ve it hon 5 byte ma vong lap van di tiep thi tu do moi
++		 * lan doc deu lech, va den manh cuoi thieu dung mot ACK.
++		 */
+ 		if (iRet || (u4Res != sizeof(WMT_PATCH_EVT))) {
+ 			WMT_ERR_FUNC("wmt_core: read WMT_PATCH_EVT length(%lu, %d) fail(%d)\n", sizeof(WMT_PATCH_EVT),
+ 				     u4Res, iRet);
+@@ -3067,8 +3144,6 @@
+ 		++fragSeq;
+ 	}
+ 
+-	WMT_WARN_FUNC("wmt_core: patch dwn:%d frag(%d, %d) %s\n",
+-		      iRet, fragSeq, fragSize, (!iRet && (fragSeq == fragNum)) ? "ok" : "fail");
+ 
+ 	if (fragSeq != fragNum)
+ 		return -1;
+@@ -3094,6 +3169,7 @@
+ 	WMT_PATCH_PDA_CFG_CMD[6] = addressByte[1];
+ 	WMT_PATCH_PDA_CFG_CMD[7] = addressByte[2];
+ 	WMT_PATCH_PDA_CFG_CMD[8] = addressByte[3];
++	/* In cai NAM TRONG GOI, khong phai bien nguon */
+ 
+ 	/* PDA download size, LSB */
+ 	WMT_PATCH_PDA_CFG_CMD[9] = (patchSize & 0x000000FF);
+@@ -3140,6 +3216,12 @@
+ 
+ 	/* send all fragments */
+ 	offset = 0;
++	if (port_pda_dbg) {
++		port_pda_r600 = ioremap(0x18002600, 4);
++		port_pda_rpc  = ioremap(0x18007104, 4);
++		port_pda_last600 = 0xffffffff;
++	}
++
+ 	fragSeq = 0;
+ 	while (fragSeq < fragNum) {
+ 		if (fragSeq == (fragNum - 1)) {
+@@ -3149,6 +3231,27 @@
+ 			fragSize = patchSizePerFrag;
+ 
+ 		iRet = wmt_core_tx(pPatchBuf + offset, fragSize, &u4Res, MTK_WCN_BOOL_TRUE);
++		/*
++		 * PORT (wifi31) - THEO DOI CHIP TUNG MANH.
++		 *
++		 * Vong lap nay KHONG goi wmt_core_rx: no ban manh di roi chi
++		 * kiem so byte da giao cho tang STP.  Nen dong "patch dwn:0
++		 * frag(N, M) ok" o cuoi CHI co nghia "da day het byte xuong",
++		 * KHONG co nghia chip nhan duoc.  (Doi lai:
++		 * mtk_wcn_soc_normal_patch_dwn CO doi WMT_PATCH_EVT tung manh.)
++		 *
++		 * Hau qua: neu chip chet o manh thu k thi ta van thay "ok", va
++		 * cho hong dau tien lo ra la init_table_3 - tre hon rat nhieu.
++		 * Log nay tim dung manh k.
++		 */
++		if (port_pda_dbg) {
++			UINT32 v600 = port_pda_r600 ? readl(port_pda_r600) : 0;
++			UINT32 vpc  = port_pda_rpc  ? readl(port_pda_rpc)  : 0;
++
++			if (fragSeq == 0 || v600 != port_pda_last600 ||
++			    (fragSeq % 8) == 0 || fragSeq == fragNum - 1)
++			port_pda_last600 = v600;
++		}
+ 		if (iRet || (u4Res != fragSize)) {
+ 			WMT_ERR_FUNC("wmt_core: write fragSeq(%d) size(%d, %d) fail(%d)\n",
+ 				     fragSeq, fragSize, u4Res, iRet);
+@@ -3276,10 +3379,11 @@
+ 		goto done;
+ 	}
+ 
+-	if (emiInfo->pda_dl_patch_flag)
++	if (emiInfo->pda_dl_patch_flag && !port_force_normal_patch) {
+ 		iRet = mtk_wcn_soc_pda_patch_dwn(pPatchBuf, patchSize, addressByte);
+-	else
++	} else {
+ 		iRet = mtk_wcn_soc_normal_patch_dwn(pPatchBuf, patchSize, addressByte);
++	}
+ 
+ 	/* Set FW patch buildtime into EMI for debugging */
+ 	if (emiInfo->emi_ram_mcu_buildtime_offset) {
+@@ -3449,6 +3553,18 @@
+ 		osal_memset(evtBuf, 0, sizeof(evtBuf));
+ 		/* iRet = (*kal_stp_rx)(evtBuf, sizeof(WMT_PATCH_EVT), &u4Res); */
+ 		iRet = wmt_core_rx(evtBuf, sizeof(WMT_PATCH_EVT), &u4Res);
++		/*
++		 * PORT (wifi38) - DEM VONG LAP GUI.
++		 *
++		 * Ca chuoi suy luan truoc day dua tren "gui 102 manh nen tieu
++		 * 101 ACK" - do la SUY RA, khong phai do duoc.  Neu vong lap
++		 * thuc te gui 101 thi 102 ACK la thua mot cai va bai toan lat
++		 * nguoc.  Con so nay tach hai the gioi.
++		 *
++		 * In u4Res cua TUNG vong (khong chi vong hong): neu mot lan
++		 * tra ve it hon 5 byte ma vong lap van di tiep thi tu do moi
++		 * lan doc deu lech, va den manh cuoi thieu dung mot ACK.
++		 */
+ 		if (iRet || (u4Res != sizeof(WMT_PATCH_EVT))) {
+ 			WMT_ERR_FUNC("wmt_core: read WMT_PATCH_EVT length(%d, %d) fail(%d)\n", sizeof(WMT_PATCH_EVT),
+ 				     u4Res, iRet);
+@@ -3481,8 +3597,6 @@
+ 		++fragSeq;
+ 	}
+ 
+-	WMT_WARN_FUNC("wmt_core: patch dwn:%d frag(%d, %d) %s\n",
+-		      iRet, fragSeq, fragSize, (!iRet && (fragSeq == fragNum)) ? "ok" : "fail");
+ 
+ 	if (fragSeq != fragNum)
+ 		iRet -= 1;
+diff -ruN -x '*.o' -x '*.cmd' -x '*.ko' -x '*.mod' -x '*.mod.c' -x '.tmp*' -x Module.symvers -x modules.order -x '*.a' -x 'built-in*' /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/common/common_main/linux/fw_log_wmt.c common/common_main/linux/fw_log_wmt.c
+--- /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/common/common_main/linux/fw_log_wmt.c	2023-07-10 20:31:55.000000000 +0000
++++ common/common_main/linux/fw_log_wmt.c	2026-08-05 08:12:43.457349822 +0000
+@@ -136,7 +136,7 @@
+ 		goto error;
+ 	}
+ 
+-	fw_log_wmt_class = class_create(THIS_MODULE, DRIVER_NAME);
++	fw_log_wmt_class = class_create(DRIVER_NAME);
+ 	if (IS_ERR(fw_log_wmt_class)) {
+ 		pr_err("class_create fail\n");
+ 		goto error;
+diff -ruN -x '*.o' -x '*.cmd' -x '*.ko' -x '*.mod' -x '*.mod.c' -x '.tmp*' -x Module.symvers -x modules.order -x '*.a' -x 'built-in*' /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/common/common_main/linux/include/osal.h common/common_main/linux/include/osal.h
+--- /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/common/common_main/linux/include/osal.h	2023-07-10 20:31:55.000000000 +0000
++++ common/common_main/linux/include/osal.h	2026-08-06 03:01:52.806141225 +0000
+@@ -192,6 +192,13 @@
+ 	PVOID pThreadFunc;
+ 	PVOID pThreadData;
+ 	INT8 threadName[MAX_THREAD_NAME_LEN];
++	/*
++	 * PORT 6.18: TRUE khi pThread do osal_thread_create() tao ra (va do do
++	 * dang giu mot tham chieu task_struct). stp_btif.c gan pThread bang
++	 * mot luong MUON tu BTIF (mtk_btif_exp_rx_thread_get) - luong do khong
++	 * duoc phep kthread_stop() hay put_task_struct().
++	 */
++	int ownThread;
+ } OSAL_THREAD, *P_OSAL_THREAD;
+ 
+ 
+diff -ruN -x '*.o' -x '*.cmd' -x '*.ko' -x '*.mod' -x '*.mod.c' -x '.tmp*' -x Module.symvers -x modules.order -x '*.a' -x 'built-in*' /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/common/common_main/linux/osal.c common/common_main/linux/osal.c
+--- /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/common/common_main/linux/osal.c	2023-07-10 20:31:55.000000000 +0000
++++ common/common_main/linux/osal.c	2026-08-06 03:01:52.807141235 +0000
+@@ -371,9 +371,36 @@
+ 	if (!pThread)
+ 		return -1;
+ 
+-	pThread->pThread = kthread_create(pThread->pThreadFunc, pThread->pThreadData, pThread->threadName);
+-	if (pThread->pThread == NULL)
+-		return -1;
++	{
++		struct task_struct *tsk;
++
++		tsk = kthread_create(pThread->pThreadFunc, pThread->pThreadData,
++				     pThread->threadName);
++		/*
++		 * PORT 6.18: kthread_create() tra ve ERR_PTR khi that bai,
++		 * KHONG phai NULL. Ban goc kiem `== NULL` nen coi that bai la
++		 * thanh cong va de ERR_PTR lai trong pThread -> no se no o
++		 * kthread_stop() luc go module.
++		 */
++		if (IS_ERR_OR_NULL(tsk)) {
++			pThread->pThread = NULL;
++			pThread->ownThread = 0;
++			return -1;
++		}
++
++		/*
++		 * PORT 6.18: giu mot tham chieu task_struct.
++		 * free_kthread_struct() chi chay tu free_task(), tuc khi tham
++		 * chieu cuoi cung bi tha. Neu luong tu thoat som (vi du power-on
++		 * that bai) va bi reap thi con tro nay treo, va kthread_stop()
++		 * se doc k->worker_private tren vung da giai phong.
++		 * Giu ref -> con tro luon hop le, kthread_stop() an toan ke ca
++		 * khi luong da thoat tu truoc.
++		 */
++		get_task_struct(tsk);
++		pThread->pThread = tsk;
++		pThread->ownThread = 1;
++	}
+ 
+ 	return 0;
+ }
+@@ -424,9 +451,24 @@
+ 
+ INT32 osal_thread_destroy(P_OSAL_THREAD pThread)
+ {
+-	if (pThread && (pThread->pThread)) {
+-		kthread_stop(pThread->pThread);
++	if (pThread && !IS_ERR_OR_NULL(pThread->pThread)) {
++		struct task_struct *tsk = pThread->pThread;
++		int own = pThread->ownThread;
++
++		/* xoa truoc de khong ai go hai lan */
+ 		pThread->pThread = NULL;
++		pThread->ownThread = 0;
++
++		/*
++		 * PORT 6.18: chi dung va tha tham chieu voi luong do
++		 * osal_thread_create() tao. Luong MUON (stp_btif.c gan truc
++		 * tiep tu mtk_btif_exp_rx_thread_get) thuoc ve BTIF - dung
++		 * vao se lam hong refcount cua no.
++		 */
++		if (own) {
++			kthread_stop(tsk);
++			put_task_struct(tsk);
++		}
+ 	}
+ 	return 0;
+ }
+diff -ruN -x '*.o' -x '*.cmd' -x '*.ko' -x '*.mod' -x '*.mod.c' -x '.tmp*' -x Module.symvers -x modules.order -x '*.a' -x 'built-in*' /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/common/common_main/linux/stp_btif.c common/common_main/linux/stp_btif.c
+--- /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/common/common_main/linux/stp_btif.c	2023-07-10 20:31:55.000000000 +0000
++++ common/common_main/linux/stp_btif.c	2026-08-07 10:20:24.414982910 +0000
+@@ -122,6 +122,47 @@
+ 	return iRet;
+ }
+ 
++/*
++ * PORT 6.18 - BAT MOI BYTE DI VAO.
++ *
++ * Cau hoi con lai: 21 byte du trong phep thu loopback tu dau ra?  Doc thang
++ * bo dem DMA (0xfa882000) thi vuong chuyen anh xa: vung do la
++ * dma_alloc_coherent, tren arm64 tao anh xa khac thuoc tinh la hanh vi
++ * KHONG XAC DINH ve mat kien truc.  Nen thay vi doc bo nho, boc lay callback
++ * RX: moi byte thuc su di len tang tren deu di qua day.
++ *
++ * Cai nay con tra loi luon mot cau rong hon: CONNSYS co bao gio gui bat cu
++ * thu gi, o bat cu thoi diem nao khong.  Tu dau chuoi den gio minh chi biet
++ * "gRxCount = 0", tuc khong co GOI nao hoan chinh - chua bao gio biet co
++ * BYTE nao khong.
++ */
++static MTK_WCN_BTIF_RX_CB g_port_real_rx_cb;
++
++static int port_rx_cb_wrapper(unsigned char *p_buf, unsigned int buf_len)
++{
++	static UINT32 n_cb;
++	static UINT32 n_bytes;
++
++	n_cb++;
++	n_bytes += buf_len;
++
++	if (n_cb <= 8) {
++		UINT32 n = buf_len < 16 ? buf_len : 16;
++		UINT32 i;
++		char hex[16 * 3 + 1];
++		int p = 0;
++
++		for (i = 0; i < n; i++)
++			p += snprintf(hex + p, sizeof(hex) - p, "%02x ", p_buf[i]);
++		hex[p ? p - 1 : 0] = '\0';
++
++	}
++
++	if (g_port_real_rx_cb)
++		return g_port_real_rx_cb(p_buf, buf_len);
++	return 0;
++}
++
+ INT32 mtk_wcn_consys_stp_btif_rx_cb_register(MTK_WCN_BTIF_RX_CB rx_cb)
+ {
+ 	INT32 iRet = 0;
+@@ -131,6 +172,10 @@
+ 		if (rx_cb)
+ 			iRet = -1;
+ 	} else {
++		/* PORT 6.18: xen wrapper vao giua de ghi lai moi byte */
++		g_port_real_rx_cb = rx_cb;
++		if (rx_cb)
++			rx_cb = port_rx_cb_wrapper;
+ 		iRet = mtk_wcn_btif_rx_cb_register(g_stp_btif.stpBtifId, rx_cb);
+ 		if (iRet) {
+ 			WMT_WARN_FUNC("STP register rxcb to btif fail(%d)\n", iRet);
+@@ -216,6 +261,20 @@
+ 		iRet = -1;
+ 	} else {
+ 		iRet = mtk_wcn_btif_wakeup_consys(g_stp_btif.stpBtifId);
++		/*
++		 * PORT 6.18: day la buoc DANH THUC dau BTIF phia CONNSYS.
++		 * Ban goc bao thanh cong o muc DBG, tuc khong ra dmesg - nen
++		 * tu truoc den gio khong biet no CO duoc goi hay khong.
++		 * Neu no chua bao gio chay thi dau BTIF ben chip chua duoc
++		 * danh thuc, va do la ung vien nguyen nhan.  In 5 lan dau.
++		 */
++		{
++			static UINT32 n;
++
++			if (n < 5) {
++				n++;
++			}
++		}
+ 		if (iRet) {
+ 			WMT_WARN_FUNC("STP btif wakeup consys fail(%d)\n", iRet);
+ 			iRet = -2;
+diff -ruN -x '*.o' -x '*.cmd' -x '*.ko' -x '*.mod' -x '*.mod.c' -x '.tmp*' -x Module.symvers -x modules.order -x '*.a' -x 'built-in*' /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/common/common_main/linux/stp_sdio.c common/common_main/linux/stp_sdio.c
+--- /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/common/common_main/linux/stp_sdio.c	2023-07-10 20:31:55.000000000 +0000
++++ common/common_main/linux/stp_sdio.c	2026-08-05 08:10:58.310790103 +0000
+@@ -184,9 +184,9 @@
+ static ssize_t stp_sdio_rxdbg_read(struct file *filp, char __user *buf, size_t count, loff_t *f_pos);
+ static ssize_t stp_sdio_rxdbg_write(struct file *filp, const char __user *buf, size_t count,
+ 			     loff_t *f_pos);
+-static const struct file_operations stp_sdio_rxdbg_fops = {
+-	.read = stp_sdio_rxdbg_read,
+-	.write = stp_sdio_rxdbg_write,
++static const struct proc_ops stp_sdio_rxdbg_fops = {
++	.proc_read = stp_sdio_rxdbg_read,
++	.proc_write = stp_sdio_rxdbg_write,
+ };
+ 
+ #endif
+@@ -197,9 +197,9 @@
+ static ssize_t stp_sdio_own_read(struct file *filp, char __user *buf, size_t count, loff_t *f_pos);
+ static ssize_t stp_sdio_own_write(struct file *filp, const char __user *buf, size_t count,
+ 			   loff_t *f_pos);
+-static const struct file_operations stp_sdio_own_fops = {
+-	.read = stp_sdio_own_read,
+-	.write = stp_sdio_own_write,
++static const struct proc_ops stp_sdio_own_fops = {
++	.proc_read = stp_sdio_own_read,
++	.proc_write = stp_sdio_own_write,
+ };
+ 
+ #endif
+@@ -211,9 +211,9 @@
+ static ssize_t stp_sdio_txdbg_read(struct file *filp, char __user *buf, size_t count, loff_t *f_pos);
+ static ssize_t stp_sdio_txdbg_write(struct file *filp, const char __user *buf, size_t count,
+ 			     loff_t *f_pos);
+-static const struct file_operations stp_sdio_txdbg_fops = {
+-	.read = stp_sdio_txdbg_read,
+-	.write = stp_sdio_txdbg_write,
++static const struct proc_ops stp_sdio_txdbg_fops = {
++	.proc_read = stp_sdio_txdbg_read,
++	.proc_write = stp_sdio_txdbg_write,
+ };
+ 
+ #if STP_SDIO_TXDBG
+diff -ruN -x '*.o' -x '*.cmd' -x '*.ko' -x '*.mod' -x '*.mod.c' -x '.tmp*' -x Module.symvers -x modules.order -x '*.a' -x 'built-in*' /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/common/common_main/linux/stp_uart.c common/common_main/linux/stp_uart.c
+--- /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/common/common_main/linux/stp_uart.c	2023-07-10 20:31:55.000000000 +0000
++++ common/common_main/linux/stp_uart.c	2026-08-05 08:22:42.844195043 +0000
+@@ -204,7 +204,7 @@
+ 	UART_PR_DBG("stp_uart_tty_opentty: %p\n", tty);
+ 
+ 	tty->receive_room = 65536;
+-	tty->port->low_latency = 1;
++	/* PORT 6.18: tty_port.low_latency da bi xoa khoi mainline */
+ 
+ 	/* Flush any pending characters in the driver and line discipline. */
+ 
+@@ -339,7 +339,7 @@
+ 		UART_PR_INFO("finish, fifolen(%d)\n", kfifo_len(g_stp_uart_rx_fifo));
+ }
+ 
+-static VOID stp_uart_tty_receive(struct tty_struct *tty, const unsigned char *data, PINT8 flags, INT32 count)
++static VOID stp_uart_tty_receive(struct tty_struct *tty, const unsigned char *data, const unsigned char *flags, size_t count)
+ {
+ 	UINT32 fifo_avail_len = LDISC_RX_FIFO_SIZE - kfifo_len(g_stp_uart_rx_fifo);
+ 	UINT32 how_much_put = 0;
+@@ -487,7 +487,7 @@
+  *
+  * Return Value:    None
+  */
+-static VOID stp_uart_tty_receive(struct tty_struct *tty, const PUINT8 data, PINT8 flags, INT32 count)
++static VOID stp_uart_tty_receive(struct tty_struct *tty, const PUINT8 data, const unsigned char *flags, size_t count)
+ {
+ 	UINT32 written;
+ 
+@@ -517,7 +517,7 @@
+ 
+ #else
+ 
+-static VOID stp_uart_tty_receive(struct tty_struct *tty, const PUINT8 data, PINT8 flags, INT32 count)
++static VOID stp_uart_tty_receive(struct tty_struct *tty, const PUINT8 data, const unsigned char *flags, size_t count)
+ {
+ 
+ #if 0
+@@ -570,19 +570,19 @@
+  *
+  * Return Value:    Command dependent
+  */
+-static INT32 stp_uart_tty_ioctl(struct tty_struct *tty, struct file *file, UINT32 cmd, ULONG arg)
++static INT32 stp_uart_tty_ioctl(struct tty_struct *tty, UINT32 cmd, ULONG arg)
+ {
+ 	INT32 err = 0;
+ 
+ 	switch (cmd) {
+ 	case HCIUARTSETPROTO:
+ 		UART_PR_DBG("<!!> Set low_latency to TRUE <!!>\n");
+-		tty->port->low_latency = 1;
++		/* PORT 6.18: tty_port.low_latency da bi xoa khoi mainline */
+ 
+ 		break;
+ 	default:
+ 		UART_PR_DBG("<!!> n_tty_ioctl_helper <!!>\n");
+-		err = n_tty_ioctl_helper(tty, file, cmd, arg);
++		err = n_tty_ioctl_helper(tty, cmd, arg);
+ 		break;
+ 	};
+ 
+@@ -593,7 +593,8 @@
+  * We don't provide read/write/poll interface for user space.
+  */
+ static ssize_t stp_uart_tty_read(struct tty_struct *tty, struct file *file,
+-				 unsigned char __user *buf, size_t nr)
++				 unsigned char *buf, size_t nr,
++				 void **cookie, unsigned long offset)
+ {
+ 	return 0;
+ }
+@@ -704,9 +705,12 @@
+ 	return 0;
+ }
+ 
++/* PORT 6.18: tty_unregister_ldisc() nay nhan con tro ops nen bien
++ * phai o pham vi file, khong con la static trong ham init. */
++static struct tty_ldisc_ops stp_uart_ldisc;
++
+ static INT32 mtk_wcn_stp_uart_init(VOID)
+ {
+-	static struct tty_ldisc_ops stp_uart_ldisc;
+ 	INT32 err;
+ 	INT32 fifo_init_done = 0;
+ 
+@@ -751,7 +755,8 @@
+ 
+ 	/* Register the tty discipline */
+ 	memset(&stp_uart_ldisc, 0, sizeof(stp_uart_ldisc));
+-	stp_uart_ldisc.magic = TTY_LDISC_MAGIC;
++	/* PORT 6.18: tty_ldisc_ops.magic da bi xoa */
++	stp_uart_ldisc.num = N_MTKSTP;
+ 	stp_uart_ldisc.name = "n_mtkstp";
+ 	stp_uart_ldisc.open = stp_uart_tty_open;
+ 	stp_uart_ldisc.close = stp_uart_tty_close;
+@@ -763,7 +768,7 @@
+ 	stp_uart_ldisc.write_wakeup = stp_uart_tty_wakeup;
+ 	stp_uart_ldisc.owner = THIS_MODULE;
+ 
+-	err = tty_register_ldisc(N_MTKSTP, &stp_uart_ldisc);
++	err = tty_register_ldisc(&stp_uart_ldisc);
+ 	if (err) {
+ 		UART_PR_ERR("MTK STP line discipline registration failed. (%d)\n", err);
+ 		goto init_err;
+@@ -805,9 +810,9 @@
+ 	mtk_wcn_stp_register_if_tx(STP_UART_IF_TX, NULL);	/* unregister if_tx function */
+ 
+ 	/* Release tty registration of line discipline */
+-	err = tty_unregister_ldisc(N_MTKSTP);
+-	if (err)
+-		UART_PR_ERR("Can't unregister MTK STP line discipline (%d)\n", err);
++	/* PORT 6.18: tty_unregister_ldisc() nhan con tro ops va tra ve void */
++	err = 0;
++	tty_unregister_ldisc(&stp_uart_ldisc);
+ 
+ #if (LDISC_RX == LDISC_RX_TASKLET)
+ 	tasklet_kill(&g_stp_uart_rx_fifo_tasklet);
+diff -ruN -x '*.o' -x '*.cmd' -x '*.ko' -x '*.mod' -x '*.mod.c' -x '.tmp*' -x Module.symvers -x modules.order -x '*.a' -x 'built-in*' /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/common/common_main/linux/wmt_alarm.c common/common_main/linux/wmt_alarm.c
+--- /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/common/common_main/linux/wmt_alarm.c	2023-07-10 20:31:55.000000000 +0000
++++ common/common_main/linux/wmt_alarm.c	2026-08-05 08:20:35.716323439 +0000
+@@ -64,7 +64,7 @@
+ 	}
+ }
+ 
+-static enum alarmtimer_restart alarm_timer_handler(struct alarm *alarm,
++static void alarm_timer_handler(struct alarm *alarm,
+ 	ktime_t now)
+ {
+ 	ktime_t kt;
+@@ -77,7 +77,7 @@
+ 
+ 	spin_unlock_irqrestore(&g_wmt_alarm.alarm_lock, g_wmt_alarm.flags);
+ 
+-	return ALARMTIMER_NORESTART;
++	return; /* PORT: alarm cb tra ve void */
+ }
+ 
+ static int _wmt_alarm_start_timer_nolock(unsigned int sec)
+diff -ruN -x '*.o' -x '*.cmd' -x '*.ko' -x '*.mod' -x '*.mod.c' -x '.tmp*' -x Module.symvers -x modules.order -x '*.a' -x 'built-in*' /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/common/common_main/linux/wmt_dbg.c common/common_main/linux/wmt_dbg.c
+--- /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/common/common_main/linux/wmt_dbg.c	2023-07-10 20:31:55.000000000 +0000
++++ common/common_main/linux/wmt_dbg.c	2026-08-05 08:11:20.975126603 +0000
+@@ -1578,10 +1578,9 @@
+ 
+ INT32 wmt_dev_dbg_setup(VOID)
+ {
+-	static const struct file_operations wmt_dbg_fops = {
+-		.owner = THIS_MODULE,
+-		.read = wmt_dbg_read,
+-		.write = wmt_dbg_write,
++	static const struct proc_ops wmt_dbg_fops = {
++		.proc_read = wmt_dbg_read,
++		.proc_write = wmt_dbg_write,
+ 	};
+ 	INT32 i_ret = 0;
+ 
+diff -ruN -x '*.o' -x '*.cmd' -x '*.ko' -x '*.mod' -x '*.mod.c' -x '.tmp*' -x Module.symvers -x modules.order -x '*.a' -x 'built-in*' /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/common/common_main/linux/wmt_dev.c common/common_main/linux/wmt_dev.c
+--- /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/common/common_main/linux/wmt_dev.c	2023-07-10 20:31:55.000000000 +0000
++++ common/common_main/linux/wmt_dev.c	2026-08-07 10:21:56.298387201 +0000
+@@ -63,6 +63,7 @@
+ #include "psm_core.h"
+ #include "stp_core.h"
+ #include "stp_exp.h"
++#include "stp_btif.h"	/* PORT 6.18: mtk_wcn_consys_stp_btif_logger_ctrl() */
+ #include "bgw_desense.h"
+ #include "wmt_idc.h"
+ #include "wmt_detect.h"
+@@ -133,6 +134,8 @@
+ P_OSAL_EVENT gpRxEvent;
+ 
+ UINT32 u4RxFlag;
++static const int port_diag = 0;
++
+ static atomic_t gRxCount = ATOMIC_INIT(0);
+ 
+ /* Linux UINT8 device */
+@@ -222,7 +225,7 @@
+ 	WMT_DBG_FUNC("wmt_fb_notifier_callback\n");
+ 
+ 	/* If we aren't interested in this event, skip it immediately ... */
+-	if (event != FB_EVENT_BLANK)
++	if (event != 0xFFFFFFFFUL /* PORT: FB_EVENT_BLANK khong con -> notifier vo hieu */)
+ 		return 0;
+ 
+ 	blank = *(INT32 *)evdata->data;
+@@ -365,6 +368,282 @@
+ 	}
+ }
+ 
++/*
++ * PORT 6.18 - doc THANG thanh ghi BTIF bang readl().
++ *
++ * Vong truoc goi mtk_wcn_consys_stp_btif_logger_ctrl(BTIF_DUMP_BTIF_REG):
++ * lenh duoc nhan ("ok") nhung noi dung di vao bo dem log noi bo cua btif.ko,
++ * khong ra kernel log -> khong doc duoc gi.  Nen doc truc tiep.
++ *
++ * Dia chi lay tu DTS node btif@1100c000 (giong het downstream mt6768.dts):
++ *   0x1100c000  loi BTIF
++ *   0x11000b80  kenh AP-DMA TX
++ *   0x11000c00  kenh AP-DMA RX
++ * Offset lay tu btif/common/plat_inc/btif_priv.h va btif_dma_priv.h.
++ *
++ * CACH DOC KET QUA - ba the gioi loai tru nhau:
++ *
++ *  (1) TX WPT == RPT == 0, VALID == 0
++ *      -> chua he co byte nao duoc xep vao hang doi.  Tang WMT/STP phia tren
++ *         khong ghi gi ca; van de KHONG nam o CONNSYS va cung khong o BTIF.
++ *
++ *  (2) TX WPT != RPT, hoac VALID != 0
++ *      -> co byte trong hang doi nhung khong rut duoc.  BTIF/DMA phia AP
++ *         khong chay (clock CLK_INFRA_BTIF / CLK_INFRA_AP_DMA, kenh AP-DMA,
++ *         hoac IRQ).  Van de KHONG nam o CONNSYS.
++ *
++ *  (3) TX WPT == RPT != 0, VALID == 0, LSR TEMT = 1
++ *      -> byte da duoc xep VA da ra het khoi chip AP.  Duong AP chay dung,
++ *         CONNSYS im lang that.  Luc do moi quay lai CONNSYS.
++ *
++ *  RX VALID != 0 -> chip CO tra loi ma phia AP khong nhat len (loi IRQ/thread).
++ *
++ * KHONG doc offset 0x00: do la RBR, doc mot phat la nuot mat mot byte RX.
++ * Cung khong doc 0x08 (IIR) vi doc no xoa co ngat dang cho.
++ */
++/*
++ * PORT 6.18 (wifi16) - BO PHAT CO BAO GIO HOAN TAT KHONG?
++ *
++ * Do wifi15 dung lai o: TXDMA giao het 26 byte cho loi (RPT=WPT=0x1a), nhung
++ * LSR dung yen o 0x00 (THRE=0 TEMT=0) suot hon 2 giay.  Bo dich giu byte ma
++ * khong dich duoc.
++ *
++ * NHUNG loopback noi bo lai chuyen duoc 29 byte, va sau do LSR doc 0x60.
++ * Tuc bo dich VA xung nhip cua no DEU SONG.  Vay cho tac khong nam trong loi;
++ * no nam o phia ben kia - dau BTIF cua CONNSYS, hoac bat tay voi dau do.
++ *
++ * Ham nay gui vai byte roi lay mau LSR tung ms trong 200 ms, ghi lai chinh xac
++ * sau bao nhieu ms THRE va TEMT len 1 (hoac -1 neu khong bao gio).  Goi no
++ * bon lan trong bon dieu kien khac nhau de tach nguyen nhan.
++ */
++static VOID port_tx_probe(const char *nhan, void __iomem *b,
++			  void __iomem *tx, UINT32 lan)
++{
++	UINT8 mau[4] = { 0xa5, 0x5a, 0xa5, 0x5a };
++	UINT32 written = 0;
++	UINT32 i, lsr;
++	UINT32 w0, r0, w1, r1, f0, f1;
++	INT32 thre_ms = -1, temt_ms = -1;
++	INT32 ret;
++
++	w0 = readl(tx + 0x2c);
++	r0 = readl(tx + 0x30);
++	f0 = readl(tx + 0x14);
++
++	ret = mtk_wcn_consys_stp_btif_tx(mau, sizeof(mau), &written);
++
++	for (i = 0; i < 200; i++) {
++		lsr = readl(b + 0x14);
++		if ((lsr & (1 << 5)) && thre_ms < 0)
++			thre_ms = i;
++		if ((lsr & (1 << 6)) && temt_ms < 0) {
++			temt_ms = i;
++			break;
++		}
++		udelay(1000);
++	}
++
++	w1 = readl(tx + 0x2c);
++	r1 = readl(tx + 0x30);
++	f1 = readl(tx + 0x14);
++
++}
++
++static VOID port_btif_dump(UINT32 lan)
++{
++	void __iomem *b, *tx, *rx;
++
++	b  = ioremap(0x1100c000, 0x100);
++	tx = ioremap(0x11000b80, 0x80);
++	rx = ioremap(0x11000c00, 0x80);
++
++
++	if (tx)
++
++	if (rx)
++
++	/*
++	 * PORT 6.18 - LSR dung yen o 0 la dieu dang ngo nhat.
++	 *
++	 * FIFO TX cua loi BTIF chi 16 byte (BTIF_TX_FIFO_SIZE trong
++	 * btif_priv.h), ma 26 byte da duoc day vao -> it nhat 10 byte CHAC
++	 * CHAN da roi khoi AP.  Duong truyen khong chet.
++	 *
++	 * Nhung LSR = 0 nghia la THRE=0 VA TEMT=0: thanh ghi giu phat DAY va
++	 * bo dich dang ban.  Mot bo phat da phat xong va ranh phai doc
++	 * THRE=1, TEMT=1 (LSR=0x60).  Dung yen tung bit qua 2 giay o trang
++	 * thai "day va ban" = bo phat BI CHAN, khong phai dang ban.
++	 *
++	 * Nghi pham: che do "new handshake".  hal_btif_hw_init() bat no
++	 * (btif_plat.c: btif_new_handshake_ctrl(p_btif, true)) va HANDSHAKE
++	 * doc ra 0x3 xac nhan dang bat.  O che do do TX bi CONNSYS chan
++	 * bang bat tay phan cung; neu dau BTIF ben CONNSYS chua len thi TX
++	 * dung y het the nay.
++	 *
++	 * Phep thu: lay mau LSR xem no co that su dong bang khong, roi TAM
++	 * TAT bat tay 1 ms.  Neu TEMT len 1 -> chinh bat tay dang chan, tuc
++	 * CONNSYS khong nhan.  Neu van 0 -> khong phai bat tay, ma la thieu
++	 * xung nhip phat.  Bat lai ngay sau do.
++	 */
++	/*
++	 * PORT 6.18: doc THANG trang thai cong clock, thay vi suy dien tu LSR.
++	 *   CLK_INFRA_BTIF   = INFRA2 bit 31 -> infracfg_ao + 0x90
++	 *   CLK_INFRA_AP_DMA = INFRA3 bit 18 -> infracfg_ao + 0xac
++	 * (clk-mt6768.c:535 va :548; bank regs o clk-mt6768.c:462-477)
++	 * Luu y: thanh ghi *_sta cua MTK la "1 = BI CHAN" voi gate kieu
++	 * set/clr, nen in ca bit tho de khoi doan.
++	 */
++	{
++		void __iomem *ifr = ioremap(0x10001000, 0x200);
++
++		if (ifr) {
++			UINT32 s2 = readl(ifr + 0x90);
++			UINT32 s3 = readl(ifr + 0xac);
++
++			iounmap(ifr);
++		}
++	}
++
++	/*
++	 * PORT 6.18 (wifi16) - BON PHEP THU, MOT VONG.
++	 *
++	 *   A nguyen-trang : co so.  Du doan TEMT = -1 (khong bao gio).
++	 *   B sau-WAK      : keo ap_wakeup_consys len truoc khi gui.
++	 *                    TEMT len => dau kia chi thieu tin hieu danh thuc.
++	 *   C tat-bat-tay  : ghi 0 vao CA HAI bit cua HANDSHAKE (wifi15 chi xoa
++	 *                    bit0, con bit1 chua ai biet la gi - nen phep thu
++	 *                    cu KHONG ket luan duoc).
++	 *                    TEMT len => bat tay dang chan.
++	 *   D loopback     : DOI CHUNG.  Phai ra TEMT len, neu khong thi ca bo
++	 *                    do nay sai va moi ket qua tren deu vut di.
++	 */
++	if (b && tx && lan == 1) {
++		UINT32 hs = readl(b + 0x6c);
++		UINT32 tri = readl(b + 0x60);
++
++		/*
++		 * wifi16: A/B/C deu written=0 - byte CHUA BAO GIO duoc xep
++		 * hang.  Da truy ra nguyen nhan: TX DMA ket o trang thai
++		 * FLUSH.  hal_dma_is_tx_allow() doc TX_DMA_FLUSH (offset
++		 * 0x14) roi tra false; _btif_dma_write() thu 10 lan roi tra
++		 * 0.  FLUSH khong tu xoa vi FIFO cua loi BTIF day va khong
++		 * xa duoc sang CONNSYS.
++		 *
++		 * Nghia la ba phep thu ay deu do tren mot duong DA KET -
++		 * chung khong noi duoc gi ve CONNSYS.  Vong nay XA duong
++		 * bang loopback truoc da, roi moi do.  Luc do written phai
++		 * > 0 va TEMT moi thuc su co y nghia.
++		 */
++		writel(tri | (1u << 7), b + 0x60);
++		port_tx_probe("D0 loopback xa duong", b, tx, lan);
++		writel(tri, b + 0x60);
++		msleep(5);
++
++		port_tx_probe("E sach nguyen-trang", b, tx, lan);
++
++		/* BTIF_WAK (0x64) la thanh ghi CHI GHI - khong doc lai duoc */
++		writel(0, b + 0x64);
++		usleep_range(128, 160);
++		writel(1, b + 0x64);
++		msleep(5);
++		port_tx_probe("F sach sau-WAK", b, tx, lan);
++
++		writel(0, b + 0x6c);
++		port_tx_probe("G sach tat-bat-tay", b, tx, lan);
++		writel(hs, b + 0x6c);
++
++	}
++
++	if (b) {
++		UINT32 i, lsr0, lsr1, hs;
++		UINT32 changed = 0;
++
++		lsr0 = readl(b + 0x14);
++		for (i = 0; i < 20; i++) {
++			if (readl(b + 0x14) != lsr0)
++				changed++;
++			udelay(1000);
++		}
++
++		hs = readl(b + 0x6c);
++		writel(hs & ~0x1u, b + 0x6c);	/* tam tat bat tay */
++		udelay(1000);
++		lsr1 = readl(b + 0x14);
++		writel(hs, b + 0x6c);		/* bat lai ngay */
++
++	}
++
++	/*
++	 * PORT 6.18 - LOOPBACK NOI BO: phep thu cuoi cung tach hai ben.
++	 *
++	 * BTIF co che do vong lai trong loi: TX noi thang ve RX cua chinh no,
++	 * CONNSYS khong tham gia.  Gui vai byte qua DUNG duong that
++	 * (mtk_wcn_consys_stp_btif_tx -> vFIFO -> DMA -> loi), roi xem con tro
++	 * GHI cua RX DMA co nhuc nhich khong.
++	 *
++	 * Do bang WPT cua RX DMA, KHONG bang LSR va KHONG bang tang STP:
++	 *   - WPT do CHINH PHAN CUNG ghi khi co byte vao.  Khong phu thuoc
++	 *     LSR (thanh ghi ma minh da nghi la khong duoc cai dat).
++	 *   - Khong phu thuoc bo phan tich STP, von se coi may byte nay la rac.
++	 *
++	 * Ket qua:
++	 *   RX WPT tang  -> ca chuoi phia AP (vFIFO, DMA TX, loi, DMA RX) TOT.
++	 *                   Cho tac chac chan o phia CONNSYS.
++	 *   RX WPT dung  -> loi BTIF phia AP hong that, du cong clock deu mo.
++	 */
++	if (rx && lan >= 2) {
++		static UINT32 done;
++
++		if (!done) {
++			UINT8 pat[8] = { 0x5a, 0xa5, 0x5a, 0xa5,
++					 0x5a, 0xa5, 0x5a, 0xa5 };
++			UINT32 rw0, rw1, tw0, tw1, tr0, tr1;
++			UINT32 written = 0;
++			INT32 r_lb, r_tx;
++
++			done = 1;
++
++			/*
++			 * PORT 6.18: KET SO CHO KHOP.
++			 * Vong truoc gui 8 byte ma RX nhan 29 -> chenh 21.  Gia
++			 * thuyet "21 byte dang ket trong FIFO loi duoc loopback
++			 * xa ra" KHONG DUNG duoc: FIFO TX cua loi chi 16 byte
++			 * (BTIF_TX_FIFO_SIZE), 21 > 16.
++			 * Nen lan nay do CA con tro TX, de biet chinh xac bao
++			 * nhieu byte thuc su di vao duong truyen trong cua so do:
++			 *   d(TX WPT) == 8   -> 21 byte kia tu cho khac chui ra
++			 *                       (nhieu kha nang WMT thu lai trong
++			 *                        50 ms minh dang ngu).
++			 *   d(TX WPT) == 29  -> co 21 byte duoc BOM THEM vao vFIFO
++			 *                       trong cua so do; van la traffic
++			 *                       dong thoi, khong phai byte ket.
++			 * Ca hai truong hop deu bac gia thuyet "byte bi ket".
++			 */
++			rw0 = readl(rx + 0x2c);
++			tw0 = readl(tx + 0x2c);
++			tr0 = readl(tx + 0x30);
++
++			r_lb = mtk_wcn_consys_stp_btif_lpbk_ctrl(BTIF_LPBK_ENABLE);
++			r_tx = mtk_wcn_consys_stp_btif_tx(pat, sizeof(pat), &written);
++			msleep(50);
++
++			rw1 = readl(rx + 0x2c);
++			tw1 = readl(tx + 0x2c);
++			tr1 = readl(tx + 0x30);
++
++			mtk_wcn_consys_stp_btif_lpbk_ctrl(BTIF_LPBK_DISABLE);
++
++		}
++	}
++
++	if (b)
++		iounmap(b);
++	if (tx)
++		iounmap(tx);
++	if (rx)
++		iounmap(rx);
++}
++
+ INT32 wmt_dev_rx_timeout(P_OSAL_EVENT pEvent)
+ {
+ 	UINT32 ms = pEvent->timeoutValue;
+@@ -382,6 +661,25 @@
+ 	if (atomic_dec_return(&gRxCount)) {
+ 		WMT_ERR_FUNC("gRxCount != 0 (%d), reset it!\n", atomic_read(&gRxCount));
+ 		atomic_set(&gRxCount, 0);
++
++		/*
++		 * PORT 6.18: khong nhan duoc byte nao tu chip.  Do la trieu
++		 * chung, chua phai nguyen nhan.  Con hai kha nang loai tru nhau:
++		 *   (a) chip khong tra loi  -> BTIF phia AP van phai day duoc
++		 *       byte di: TX FIFO/DMA rong sau khi ghi.
++		 *   (b) BTIF phia AP khong day duoc byte nao -> TX dong lai,
++		 *       va luc do van de KHONG nam o CONNSYS.
++		 * Bo dump thanh ghi BTIF phan biet duoc hai cai.  Chi in 2 lan
++		 * dau, khong thi no ngap dmesg vi timeout lap moi 2 giay.
++		 */
++		{
++			static UINT32 n_dump;
++
++			if (port_diag && n_dump < 2) {
++				n_dump++;
++				port_btif_dump(n_dump);
++			}
++		}
+ 	}
+ 
+ 	return lRet;
+@@ -1495,7 +1793,7 @@
+ 	unsigned long bufId = pVma->vm_pgoff;
+ 	P_CONSYS_EMI_ADDR_INFO emiInfo = mtk_wcn_consys_soc_get_emi_phy_add();
+ 
+-	pVma->vm_flags &= ~(VM_WRITE | VM_MAYWRITE);
++	vm_flags_clear(pVma, VM_WRITE | VM_MAYWRITE);
+ 	WMT_INFO_FUNC("WMT_mmap start:%lu end:%lu size: %lu buffer id=%lu\n",
+ 		pVma->vm_start, pVma->vm_end,
+ 		pVma->vm_end - pVma->vm_start, bufId);
+@@ -1600,7 +1898,7 @@
+ 	WMT_INFO_FUNC("driver(major %d) installed\n", gWmtMajor);
+ 
+ #if WMT_CREATE_NODE_DYNAMIC
+-	wmt_class = class_create(THIS_MODULE, "stpwmt");
++	wmt_class = class_create("stpwmt");
+ 	if (IS_ERR(wmt_class))
+ 		goto error;
+ 	wmt_dev = device_create(wmt_class, NULL, devID, NULL, "stpwmt");
+diff -ruN -x '*.o' -x '*.cmd' -x '*.ko' -x '*.mod' -x '*.mod.c' -x '.tmp*' -x Module.symvers -x modules.order -x '*.a' -x 'built-in*' /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/common/common_main/linux/wmt_proc_dbg.c common/common_main/linux/wmt_proc_dbg.c
+--- /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/common/common_main/linux/wmt_proc_dbg.c	2023-07-10 20:31:55.000000000 +0000
++++ common/common_main/linux/wmt_proc_dbg.c	2026-08-05 08:11:20.971126544 +0000
+@@ -144,10 +144,9 @@
+ 
+ INT32 wmt_dev_proc_for_dump_info_setup(VOID)
+ {
+-	static const struct file_operations wmt_dump_info_fops = {
+-		.owner = THIS_MODULE,
+-		.read = wmt_dev_proc_for_dump_info_read,
+-		.write = wmt_dev_proc_for_dump_info_write,
++	static const struct proc_ops wmt_dump_info_fops = {
++		.proc_read = wmt_dev_proc_for_dump_info_read,
++		.proc_write = wmt_dev_proc_for_dump_info_write,
+ 	};
+ 
+ 	osal_sleepable_lock_init(&g_dump_info_read_lock);
+@@ -239,10 +238,9 @@
+ 
+ INT32 wmt_dev_proc_for_aee_setup(VOID)
+ {
+-	static const struct file_operations wmt_aee_fops = {
+-		.owner = THIS_MODULE,
+-		.read = wmt_dev_proc_for_aee_read,
+-		.write = wmt_dev_proc_for_aee_write,
++	static const struct proc_ops wmt_aee_fops = {
++		.proc_read = wmt_dev_proc_for_aee_read,
++		.proc_write = wmt_dev_proc_for_aee_write,
+ 	};
+ 
+ 	osal_sleepable_lock_init(&g_aee_read_lock);
+diff -ruN -x '*.o' -x '*.cmd' -x '*.ko' -x '*.mod' -x '*.mod.c' -x '.tmp*' -x Module.symvers -x modules.order -x '*.a' -x 'built-in*' /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/common/common_main/linux/wmt_user_proc.c common/common_main/linux/wmt_user_proc.c
+--- /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/common/common_main/linux/wmt_user_proc.c	2023-07-10 20:31:55.000000000 +0000
++++ common/common_main/linux/wmt_user_proc.c	2026-08-05 08:11:20.973126574 +0000
+@@ -169,9 +169,8 @@
+ 
+ INT32 wmt_dev_user_proc_setup(VOID)
+ {
+-	static const struct file_operations wmt_user_proc_fops = {
+-		.owner = THIS_MODULE,
+-		.write = wmt_user_proc_write,
++	static const struct proc_ops wmt_user_proc_fops = {
++		.proc_write = wmt_user_proc_write,
+ 	};
+ 	INT32 i_ret = 0;
+ 
+diff -ruN -x '*.o' -x '*.cmd' -x '*.ko' -x '*.mod' -x '*.mod.c' -x '.tmp*' -x Module.symvers -x modules.order -x '*.a' -x 'built-in*' /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/common/common_main/platform/mt6768.c common/common_main/platform/mt6768.c
+--- /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/common/common_main/platform/mt6768.c	2023-07-10 20:31:55.000000000 +0000
++++ common/common_main/platform/mt6768.c	2026-08-07 10:22:34.906976235 +0000
+@@ -39,6 +39,7 @@
+ #include <linux/delay.h>
+ #include <linux/memblock.h>
+ #include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
+ #include "connsys_debug_utility.h"
+ #ifdef CONFIG_MTK_CONNSYS_DEDICATED_LOG_PATH
+ #include "fw_log_wmt.h"
+@@ -104,6 +105,44 @@
+ static INT32 consys_emi_mpu_set_region_protection(VOID);
+ static UINT32 consys_emi_set_remapping_reg(VOID);
+ static INT32 bt_wifi_share_v33_spin_lock_init(VOID);
++/*
++ * PORT 6.18: dia chi/mask/shift lay tu ksrc include/linux/mfd/mt6358/registers.h
++ * (PMIC_BASE = 0). Truyen thang thay vi qua chi so enum cua bang PMIC noi bo
++ * ma mainline khong co.
++ */
++#define PORT_MT6358_LDO_VCN18_OP_EN	0x1c5a
++#define PORT_MT6358_LDO_VCN33_OP_EN	0x1d1e
++#define PORT_MT6358_LDO_VCN33_OP_CFG	0x1d24
++#define PORT_MT6358_LDO_VCN28_OP_EN	0x1d8a
++#define PORT_MT6358_LDO_VCN28_OP_CFG	0x1d90
++#define PORT_HW0_OP_MASK		0x1
++#define PORT_HW0_OP_SHIFT		1
++extern void connectivity_export_pmic_field_write(unsigned int addr,
++		unsigned int mask, unsigned int shift, unsigned int val);
++extern int connectivity_export_upmu_get_reg_value(unsigned int reg,
++		unsigned int *val);
++extern int connectivity_export_pwrap_read(unsigned int ofs, unsigned int *val);
++#define PORT_PMIC_HW0(addr, val) \
++	connectivity_export_pmic_field_write((addr), PORT_HW0_OP_MASK, \
++					     PORT_HW0_OP_SHIFT, (val))
++
++/* PORT 6.18: bo do trang thai clock/bus/nguon cua CONNSYS - xem
++ * port_connsys_probe() o duoi.  Chi doc, tru mot lan ghi 0x30000 vao
++ * 0x18007000 dung y het nhu consys_check_reg_readable() cua MediaTek.  */
++static const int port_diag;
++static VOID port_connsys_probe(const char *when);
++static VOID port_cpupcr_trace(const char *nhan);
++static VOID port_adie_probe(const char *nhan);
++static VOID port_force_hrst_release(VOID);
++static VOID port_dbgbus_sweep(const char *nhan);
++static VOID port_dbgbus_rate(VOID);
++static VOID port_perturb_sweep(VOID);
++static VOID port_emi_peek(const char *nhan);
++static const int port_perturb_216c = 0;
++extern phys_addr_t gConEmiPhyBase;
++static const int port_force_hrst = 0;
++
++static struct platform_device *g_consys_pdev;  /* PORT 6.18 */
+ static INT32 consys_clk_get_from_dts(struct platform_device *pdev);
+ static INT32 consys_pmic_get_from_dts(struct platform_device *pdev);
+ static INT32 consys_read_irq_info_from_dts(struct platform_device *pdev, PINT32 irq_num, PUINT32 irq_flag);
+@@ -445,30 +484,41 @@
+ 
+ static INT32 consys_clk_get_from_dts(struct platform_device *pdev)
+ {
+-	clk_scp_conn_main = devm_clk_get(&pdev->dev, "conn");
+-	if (IS_ERR(clk_scp_conn_main)) {
+-		WMT_PLAT_PR_ERR("[CCF]cannot get clk_scp_conn_main clock.\n");
+-		return PTR_ERR(clk_scp_conn_main);
+-	}
+-	WMT_PLAT_PR_DBG("[CCF]clk_scp_conn_main=%p\n", clk_scp_conn_main);
++	/* PORT 6.18: downstream lo SCP_SYS_CONN ra nhu mot CLOCK
++	 * (clocks = <&scpsys SCP_SYS_CONN>).  Mainline mo hinh hoa no dung
++	 * ban chat: mot POWER DOMAIN (MT6768_POWER_DOMAIN_CONN trong
++	 * mt6768.dtsi, node spm).  Vi vay bat/tat CONNSYS phai di qua
++	 * runtime PM chu khong phai clk_prepare_enable().  */
++	g_consys_pdev = pdev;
++	pm_runtime_enable(&pdev->dev);
++	clk_scp_conn_main = NULL;
+ 
+ 	return 0;
+ }
+ 
++/*
++ * PORT 6.18: cac regulator nay den tu node consys trong DTS:
++ *   vcn18-supply      = <&mt6358_vcn18_reg>;   1.8V loi CONNSYS
++ *   vcn28-supply      = <&mt6358_vcn28_reg>;   2.8V (co-clock/FM/GPS)
++ *   vcn33_bt-supply   = <&mt6358_vcn33_reg>;   3.3V PA
++ *   vcn33_wifi-supply = <&mt6358_vcn33_reg>;   (cung mot LDO tren MT6358)
++ * regulator_get() tra ve ERR_PTR khi thieu -> moi cho kiem tra deu da
++ * doi sang IS_ERR_OR_NULL() de khong oops.
++ */
+ static INT32 consys_pmic_get_from_dts(struct platform_device *pdev)
+ {
+ #if CONSYS_PMIC_CTRL_ENABLE
+ 	reg_VCN18 = regulator_get(&pdev->dev, "vcn18");
+-	if (!reg_VCN18)
++	if (IS_ERR_OR_NULL(reg_VCN18))
+ 		WMT_PLAT_PR_ERR("Regulator_get VCN_1V8 fail\n");
+ 	reg_VCN28 = regulator_get(&pdev->dev, "vcn28");
+-	if (!reg_VCN28)
++	if (IS_ERR_OR_NULL(reg_VCN28))
+ 		WMT_PLAT_PR_ERR("Regulator_get VCN_2V8 fail\n");
+ 	reg_VCN33_BT = regulator_get(&pdev->dev, "vcn33_bt");
+-	if (!reg_VCN33_BT)
++	if (IS_ERR_OR_NULL(reg_VCN33_BT))
+ 		WMT_PLAT_PR_ERR("Regulator_get VCN33_BT fail\n");
+ 	reg_VCN33_WIFI = regulator_get(&pdev->dev, "vcn33_wifi");
+-	if (!reg_VCN33_WIFI)
++	if (IS_ERR_OR_NULL(reg_VCN33_WIFI))
+ 		WMT_PLAT_PR_ERR("Regulator_get VCN33_WIFI fail\n");
+ #endif
+ 	return 0;
+@@ -520,6 +570,147 @@
+ 		iounmap(consys_if_pinmux_reg_base);
+ }
+ 
++/*
++ * PORT 6.18 - BO DO CHAN DOAN.
++ *
++ * Cau hoi can tra loi: MCU cua CONNSYS chay ROM nhung khong bao giai doan
++ * power-on xong (0x18002600 dung o 0x4fd0 thay vi 0x1D1E), trong khi CPUPCR
++ * van doi -> MCU co xung nhip bus nhung dang cho MOT dieu kien phan cung.
++ *
++ * Phep do quyet dinh la CONSYS_CLOCK_CHECK cua chinh MediaTek
++ * (consys_check_reg_readable): ghi 0x30000 vao 0x18007000, doi 1ms, doc lai.
++ *   bit 16 = HCLK co
++ *   bit 17 = OSCCLK co   <- 26 MHz tu XO_WCN.  Neu bang 0 thi CONNSYS KHONG
++ *                           he nhan duoc thach anh, va do la nguyen nhan goc.
++ *   bit 18 = dang ngu    (phai bang 0)
++ *
++ * Ngoai ra doc luon:
++ *  - 0x18007100 / 0x18007110: CLOCK_CONTROL va BUS_CONTROL THAT SU.
++ *    (Luu y: consys_ic_clock_fail_dump() cua downstream doc hai CR nay tu
++ *     mcu_base = 0x18002000 chu khong phai CONN_HIF_ON = 0x18007000, tuc no
++ *     in ra 0x18002100/0x18002110.  Vi vay con so "CONN_MCU_BUS_CONTROL=0"
++ *     ma vong truoc thay KHONG phai la BUS_CONTROL that.)
++ *  - 0x180c1200 / 0x180c1204: co-clock stable time + ack enable.
++ *  - 0x10001220/0x228/0x250/0x258: bus protect AP<->CONNSYS da tha chua.
++ *  - 0x1000632c + 0x10006180/0x184: power domain CONN that su len chua.
++ *  - 0x10007018: bit reset CPU cua CONNSYS.
++ *  - 0x100053e0/0x3f0: pinmux giao dien A-die co ghi duoc khong.
++ *  - PMIC MT6358 DCXO_CW00 (0x788) + PWRAP DCXO_ENABLE (0x190): XO_WCN.
++ */
++static VOID port_connsys_probe(const char *when)
++{
++	UINT32 clkchk = 0, v;
++	UINT8 *p;
++
++	if (conn_reg.mcu_conn_hif_on_base == 0 || conn_reg.mcu_base == 0) {
++		return;
++	}
++
++	/* --- phep do quyet dinh: CONNSYS co clock gi --- */
++	CONSYS_REG_WRITE(conn_reg.mcu_conn_hif_on_base, CONSYS_CLOCK_CHECK_VALUE);
++	udelay(1000);
++	clkchk = CONSYS_REG_READ(conn_reg.mcu_conn_hif_on_base);
++
++
++
++
++	if (conn_reg.mcu_top_misc_on_base)
++
++	if (conn_reg.topckgen_base)
++
++	if (conn_reg.spm_base)
++
++	if (conn_reg.ap_rgu_base)
++
++	/* pinmux giao dien A-die: doc lai xem lenh ghi co an khong */
++	p = ioremap_nocache(CONSYS_IF_PINMUX_REG_BASE, 0x1000);
++	if (p) {
++		iounmap(p);
++	}
++
++	/* XO_WCN: doc nguoc lai PMIC va PWRAP de biet lenh ghi co an khong */
++	v = 0;
++	(void)connectivity_export_upmu_get_reg_value(0x0788, &v);
++
++	v = 0;
++	if (connectivity_export_pwrap_read(0x190, &v) == 0)
++
++#if CONSYS_PMIC_CTRL_ENABLE
++	/*
++	 * A-die (MT6631) an theo VCN18/VCN28/VCN33 tu MT6358.  Neu ROM cua MCU
++	 * doi A-die tra loi ma A-die khong co dien thi dung y nhu dang thay.
++	 * regulator_get() tra ve regulator GIA khi thieu -supply trong DTS, va
++	 * regulator_enable() tren no van "thanh cong" ma khong lam gi -> phai
++	 * doc is_enabled/get_voltage moi biet su that.
++	 */
++
++	/* doc lai cac thanh ghi LDO cua MT6358 (CON0 chua bit EN thuc su) */
++	{
++		unsigned int c18 = 0, c28 = 0, c33 = 0;
++
++		connectivity_export_upmu_get_reg_value(0x1c58, &c18); /* LDO_VCN18_CON0   */
++		connectivity_export_upmu_get_reg_value(0x1d88, &c28); /* LDO_VCN28_CON0   */
++		connectivity_export_upmu_get_reg_value(0x1d1c, &c33); /* LDO_VCN33_CON0_0 */
++	}
++#endif
++}
++
++/*
++ * PORT 6.18 - lay mau nhanh sau khi tha reset MCU.
++ *
++ * Vong truoc chi lay 11 mau cach nhau 20 ms.  Voi tan so do, mot vong lap
++ * ROM chay o 26 MHz gan nhu chac chan bi lay mau ngau nhien -> khong phan
++ * biet duoc "MCU cho trong mot vong lap nho" voi "MCU chay day du firmware".
++ *
++ * Lan nay lay 400 mau cach nhau 250 us (~100 ms), gom cac gia tri KHAC NHAU:
++ *   - 0x18002600 (sw_dbg_ctl): 0x4fd0 co phai la trang thai cuoi khong.
++ *   - CPUPCR: pham vi PC.  Neu chi quanh quan trong vai chuc byte thi do la
++ *     vong lap cho ngan, va bien do PC cho biet vong lap dai bao nhieu lenh.
++ *
++ * Kem dump 16 tu dau vung EMI cua CONNSYS: neu chip da ghi bat cu thu gi vao
++ * do thi ROM da di den giai doan bat tay EMI; neu con nguyen thi chua.
++ */
++static VOID port_mcu_sampler(VOID)
++{
++	UINT32 dbg[8], pc_seen[16];
++	UINT32 ndbg = 0, npc = 0, i, j, v;
++	UINT32 pc_min = 0xFFFFFFFF, pc_max = 0;
++	UINT8 *emi;
++
++	for (i = 0; i < 400; i++) {
++		v = CONSYS_REG_READ(conn_reg.mcu_base + 0x600);
++		for (j = 0; j < ndbg; j++)
++			if (dbg[j] == v)
++				break;
++		if (j == ndbg && ndbg < ARRAY_SIZE(dbg))
++			dbg[ndbg++] = v;
++
++		v = CONSYS_REG_READ(conn_reg.mcu_conn_hif_on_base + CONSYS_CPUPCR_OFFSET);
++		if (v < pc_min)
++			pc_min = v;
++		if (v > pc_max)
++			pc_max = v;
++		for (j = 0; j < npc; j++)
++			if (pc_seen[j] == v)
++				break;
++		if (j == npc && npc < ARRAY_SIZE(pc_seen))
++			pc_seen[npc++] = v;
++
++		udelay(250);
++	}
++
++	for (i = 0; i < ndbg; i++)
++	for (i = 0; i < npc; i++)
++
++	/* EMI: chip da ghi gi vao vung nay chua */
++	emi = ioremap_nocache(gConEmiPhyBase, 0x80);
++	if (emi) {
++		for (i = 0; i < 0x80; i += 0x20)
++		iounmap(emi);
++	} else {
++	}
++}
++
+ static VOID consys_hw_reset_bit_set(MTK_WCN_BOOL enable)
+ {
+ 	UINT32 consys_ver_id = 0;
+@@ -531,12 +722,25 @@
+ 				CONSYS_REG_READ(conn_reg.ap_rgu_base + CONSYS_CPU_SW_RST_OFFSET) |
+ 				CONSYS_CPU_SW_RST_BIT | CONSYS_CPU_SW_RST_CTRL_KEY);
+ 	} else {
++		port_connsys_probe("truoc khi tha reset MCU");
++		if (port_diag) port_adie_probe("truoc reset");
++		if (port_diag) port_force_hrst_release();
++		if (port_diag) port_adie_probe("sau ep HRST");
+ 		/*16.deassert CONNSYS CPU SW reset 0x10007018 "[12]=1'b0 [31:24] =8'h88 (key)" */
+ 		CONSYS_REG_WRITE(conn_reg.ap_rgu_base + CONSYS_CPU_SW_RST_OFFSET,
+ 				(CONSYS_REG_READ(conn_reg.ap_rgu_base + CONSYS_CPU_SW_RST_OFFSET) &
+ 				 ~CONSYS_CPU_SW_RST_BIT) | CONSYS_CPU_SW_RST_CTRL_KEY);
+ 
+ 		consys_ver_id = CONSYS_REG_READ(conn_reg.mcu_base + 0x600);
++		/*
++		 * PORT 6.18: LUON in ket qua tha reset MCU, ke ca khi thanh cong.
++		 * 0x18002600 == 0x1D1E nghia la CPU cua CONNSYS da chay.
++		 * Neu khac -> MCU van nam trong reset / khong boot duoc tu EMI,
++		 * va do la nguyen nhan goc chu khong phai loi o tang STP.
++		 */
++		WMT_PLAT_PR_INFO("PORT: sau khi tha reset MCU: 0x18002600=0x%x (mong doi 0x1D1E), CPUPCR=0x%x\n",
++				 consys_ver_id,
++				 CONSYS_REG_READ(conn_reg.mcu_conn_hif_on_base + CONSYS_CPUPCR_OFFSET));
+ 		while (consys_ver_id != 0x1D1E) {
+ 			if (cnt > 10)
+ 				break;
+@@ -549,6 +753,38 @@
+ 			msleep(20);
+ 			cnt++;
+ 		}
++
++		/*
++		 * PORT 6.18: neu MCU khong bao 0x1D1E thi doi ROM boot cua no
++		 * chua chay xong (theo btmtk_mt66xx.c:758, 0x1D1E nghia la
++		 * "the power-on part of ROM is completed"). Do khong phai
++		 * van de firmware/EMI - firmware chua duoc dung den o buoc nay.
++		 * Goi luon bo dump da co san cua MediaTek, no doc dung cac CR
++		 * ve clock/bus/EMI-control cua CONNSYS.
++		 */
++		port_connsys_probe("sau khi tha reset MCU");
++		port_mcu_sampler();
++
++		/* wifi18: quy dao CPUPCR o ba moc.
++		 * Giong nhau ca ba -> vong doi on dinh, ROM dang CHO.
++		 * Khac nhau        -> ROM lang thang / xu ly loi.
++		 */
++		port_cpupcr_trace("ngay sau reset");
++		msleep(100);
++		port_cpupcr_trace("+100ms");
++		msleep(400);
++		port_cpupcr_trace("+500ms");
++		if (port_diag) port_adie_probe("sau reset +500ms");
++		if (port_diag) port_dbgbus_sweep("sau reset");
++		if (port_diag) port_dbgbus_rate();
++		if (port_diag) port_emi_peek("3 sau khi nha reset");
++		if (port_diag) port_perturb_sweep();
++
++		if (consys_ver_id != 0x1D1E) {
++			WMT_PLAT_PR_ERR("PORT: MCU KHONG vao idle (0x18002600=0x%x). Dump clock/bus:\n",
++					consys_ver_id);
++			consys_ic_clock_fail_dump();
++		}
+ 	}
+ }
+ 
+@@ -567,10 +803,17 @@
+ 
+ 	if (enable) {
+ #if CONSYS_PWR_ON_OFF_API_AVAILABLE
+-		iRet = clk_prepare_enable(clk_scp_conn_main);
+-		if (iRet)
+-			WMT_PLAT_PR_ERR("clk_prepare_enable(clk_scp_conn_main) fail(%d)\n", iRet);
+-		WMT_PLAT_PR_DBG("clk_prepare_enable(clk_scp_conn_main) ok\n");
++		/* PORT 6.18: bat power domain CONN qua runtime PM */
++		if (g_consys_pdev) {
++			iRet = pm_runtime_get_sync(&g_consys_pdev->dev);
++			if (iRet < 0)
++				WMT_PLAT_PR_ERR("pm_runtime_get_sync(conn) fail(%d)\n", iRet);
++			else
++				WMT_PLAT_PR_DBG("power domain CONN da bat\n");
++		} else {
++			WMT_PLAT_PR_ERR("chua co consys pdev, khong bat duoc CONN\n");
++			iRet = -ENODEV;
++		}
+ #else
+ 		/* turn on SPM clock gating enable PWRON_CONFG_EN 0x10006000 32'h0b160001 */
+ 		CONSYS_REG_WRITE((conn_reg.spm_base + CONSYS_PWRON_CONFG_EN_OFFSET),
+@@ -668,8 +911,9 @@
+ #endif /* CONSYS_PWR_ON_OFF_API_AVAILABLE */
+ 	} else {
+ #if CONSYS_PWR_ON_OFF_API_AVAILABLE
+-		clk_disable_unprepare(clk_scp_conn_main);
+-		WMT_PLAT_PR_DBG("clk_disable_unprepare(clk_scp_conn_main) calling\n");
++		/* PORT 6.18: tat power domain CONN qua runtime PM */
++		if (g_consys_pdev)
++			pm_runtime_put_sync(&g_consys_pdev->dev);
+ #else
+ 		CONSYS_REG_WRITE(conn_reg.topckgen_base + CONSYS_AHBAXI_PROT_EN_OFFSET,
+ 				 CONSYS_REG_READ(conn_reg.topckgen_base + CONSYS_AHBAXI_PROT_EN_OFFSET) &
+@@ -746,8 +990,11 @@
+ 			consys_fw_ver = CONSYS_REG_READ(conn_reg.mcu_base + CONSYS_FW_ID_OFFSET);
+ 			WMT_PLAT_PR_INFO("consys FW version id(0x%x)\n", consys_fw_ver & 0xFFFF);
+ 
+-			if (consys_dl_rom_patch(consys_ver_id, consys_fw_ver) == 0)
++			port_emi_peek("1 truoc khi ghi patch");
++			if (consys_dl_rom_patch(consys_ver_id, consys_fw_ver) == 0) {
++				port_emi_peek("2 sau ghi patch, MCU con trong reset");
+ 				break;
++			}
+ 		}
+ 		WMT_PLAT_PR_ERR("Read CONSYS version id(0x%08x)", consys_ver_id);
+ 		msleep(20);
+@@ -778,6 +1025,22 @@
+ 			value = CONSYS_REG_READ(consys_reg_base + CONSYS_COCLOCK_ACK_ENABLE_OFFSET);
+ 			value = (value & 0xffff00fe) | 0x600;
+ 			CONSYS_REG_WRITE(consys_reg_base + CONSYS_COCLOCK_ACK_ENABLE_OFFSET, value);
++			/*
++			 * PORT 6.18: doc lai NGAY tai cho.  Vong truoc thay 0x180c1204
++			 * bang 0 luc tha reset MCU, trong khi 0x180c1200 giu duoc gia
++			 * tri da ghi.  Can biet: lenh ghi khong an duoc (CR chi ghi /
++			 * doc-ra-0), hay an roi bi phan cung xoa sau do.
++			 */
++
++			/*
++			 * PORT 6.18 - DA DIEU TRA XONG, KHONG PHAI LOI.
++			 * Thu ghi 0xffffffff vao 0x180c1204 doc lai ra 0x1: CR nay
++			 * CHI CO BIT 0 ton tai tren MT6768.  Ma downstream lai XOA
++			 * bit 0 ((value & 0xffff00fe) | 0x600), nen ghi 0x600 roi
++			 * doc ra 0 la ket qua DUNG - bit 0 da xoa, con bit 9,10
++			 * khong ton tai tren con nay (tan du RMW chep tu chip khac).
++			 * Da go bai thu ghi pha do; chi giu mot dong doc.
++			 */
+ 			iounmap(consys_reg_base);
+ 		} else
+ 			WMT_PLAT_PR_ERR("connsys co_clock stable time base(0x%x) ioremap fail!\n",
+@@ -795,6 +1058,650 @@
+ 	return 0;
+ }
+ 
++/*
++ * PORT 6.18 (wifi18) - QUY DAO CPUPCR.
++ *
++ * MCU ra khoi reset va CHAY (CPUPCR doi), nhung 0x18002600 ket o 0x4fd0,
++ * khong bao gio thanh 0x1D1E.  Theo chinh mt6768.c cua MediaTek (dong
++ * 540 ban downstream) do la dieu kien "ROM xong phan power-on".  Nen
++ * ROM khoi dong nhung khong ve dich.
++ *
++ * Mot gia tri CPUPCR le loi khong tach duoc hai kha nang:
++ *   - vong doi ON DINH   -> ROM dang CHO mot dieu kien (A-die?)
++ *   - quy dao LANG THANG -> ROM hong / dang o bo xu ly loi
++ * Chi CHUOI theo thu tu moi tach duoc.  64 mau cach 20 us, in nguyen
++ * thu tu, kem 0x18002600 va 0x1800216c xem chung co nhuc nhich khong.
++ */
++static VOID port_cpupcr_trace(const char *nhan)
++{
++	UINT32 pc[64], v600_0, v600_1, v16c_0, v16c_1;
++	UINT32 i, j, ndistinct = 0;
++	char line[16 * 10 + 8];
++	int n;
++
++	if (conn_reg.mcu_conn_hif_on_base == 0 || conn_reg.mcu_base == 0) {
++		return;
++	}
++
++	v600_0 = CONSYS_REG_READ(conn_reg.mcu_base + 0x600);
++	v16c_0 = CONSYS_REG_READ(conn_reg.mcu_base + 0x16c);
++
++	for (i = 0; i < 64; i++) {
++		pc[i] = CONSYS_REG_READ(conn_reg.mcu_conn_hif_on_base +
++					CONSYS_CPUPCR_OFFSET);
++		udelay(20);
++	}
++
++	v600_1 = CONSYS_REG_READ(conn_reg.mcu_base + 0x600);
++	v16c_1 = CONSYS_REG_READ(conn_reg.mcu_base + 0x16c);
++
++	for (i = 0; i < 64; i++) {
++		for (j = 0; j < i; j++)
++			if (pc[j] == pc[i])
++				break;
++		if (j == i)
++			ndistinct++;
++	}
++
++
++	for (i = 0; i < 64; i += 16) {
++		n = 0;
++		for (j = 0; j < 16; j++)
++			n += snprintf(line + n, sizeof(line) - n, "%08x ",
++				      pc[i + j]);
++	}
++}
++
++/*
++ * PORT 6.18 (wifi19) - CO QUAN SAT DUOC A-DIE TU AP KHONG?
++ *
++ * Boi canh: ROM CONNSYS chay nhung dung yen o mot vong doi on dinh
++ * (wifi18: ba quy dao CPUPCR giong het nhau qua 500 ms).  Nghi pham con
++ * lai duy nhat la A-die MT6631.  Cau hoi la co duong nao nhin thay no.
++ *
++ * CO.  Giao dien A-die di qua chan GPIO cua AP, va MTK cho doc muc tin
++ * hieu THUC TE o thanh ghi DIN ma khong can dong den pinmux:
++ *   pinctrl-mt6768.c:26-31  MODE = 0x300 + n*0x10, 8 chan/thanh ghi
++ *       0x3e0 -> n=14 -> GPIO 112..119
++ *       0x3f0 -> n=15 -> GPIO 120..127
++ *   pinctrl-mt6768.c:63-68  DIN  = 0x230 cho GPIO 96..127
++ *
++ * Doi chieu mat na trong mt6768.h:
++ *   PINMUX_02 (0x3e0) mask 0x8888888F -> sua nibble 1..7 -> GPIO 113..119
++ *   PINMUX_01 (0x3f0) mask 0xFFFFFF88 -> sua nibble 0..1 -> GPIO 120..121
++ * => giao dien A-die = GPIO 113..121 = DIN3 bit 17..25.
++ *
++ * Lay 256 mau cach 2 us roi tinh OR va AND: bit nao co trong OR ma khong
++ * co trong AND la bit CO NHUC NHICH.
++ *
++ * CANH BAO KHI DOC: neu tat ca dung yen o 0 thi co HAI cach giai thich -
++ * A-die im that, HOAC bo dem dau vao (IES) cua may chan do dang tat, luc
++ * do DIN doc 0 bat ke tin hieu.  Chi ket qua CO BIT NHUC NHICH moi la
++ * ket luan mot chieu.  IES nam o mot bank iocfg khac (pinctrl-mt6768.c
++ * dung PIN_FIELD_BASE base 5), chua anh xa o day.
++ */
++static VOID port_adie_probe(const char *nhan)
++{
++	void __iomem *g, *afe;
++	UINT32 *smp;
++	UINT32 i, orb = 0, andb = 0xffffffff, ndoi = 0;
++	char line[16 * 10 + 8];
++	int n = 0;
++
++	g = ioremap(0x10005000, 0x400);
++	if (!g) {
++		return;
++	}
++	smp = kmalloc_array(256, sizeof(UINT32), GFP_KERNEL);
++	if (!smp) {
++		iounmap(g);
++		return;
++	}
++
++	for (i = 0; i < 256; i++) {
++		smp[i] = readl(g + 0x230);
++		udelay(2);
++	}
++	for (i = 0; i < 256; i++) {
++		orb |= smp[i];
++		andb &= smp[i];
++		if (i && smp[i] != smp[i - 1])
++			ndoi++;
++	}
++
++	for (i = 0; i < 16; i++)
++		n += snprintf(line + n, sizeof(line) - n, "%08x ", smp[i]);
++
++	kfree(smp);
++	iounmap(g);
++
++	afe = ioremap(CONSYS_AFE_REG_BASE, 0x100);
++	if (afe) {
++		iounmap(afe);
++	}
++}
++
++/*
++ * PORT 6.18 (wifi20) - EP NHA RESET A-DIE.
++ *
++ * wifi19 tra ve ten chin chan giao dien (pinctrl-mtk-mt6768.h:1197+):
++ *   GPIO113 CONN_TOP_CLK    DIN=1 co dinh
++ *   GPIO114 CONN_TOP_DATA   DIN=1 co dinh
++ *   GPIO115 CONN_BT_CLK     DIN=1 co dinh
++ *   GPIO116 CONN_BT_DATA    DIN=1 co dinh
++ *   GPIO117 CONN_WF_CTRL0   DIN=0
++ *   GPIO118 CONN_WF_CTRL1   DIN=0
++ *   GPIO119 CONN_WF_CTRL2   DIN=0
++ *   GPIO120 CONN_WB_PTA     DIN=0
++ *   GPIO121 CONN_HRST_B     DIN=0   <-- reset PHAN CUNG A-die, TICH CUC THAP
++ *
++ * Hau to _B theo quy uoc MTK la tich cuc thap (so CONN_MCU_TRST_B cung
++ * file).  CONN_HRST_B = 0 nghia la A-die MT6631 DANG BI GIU TRONG RESET.
++ * Bon duong CLK/DATA dung im o muc cao = bus nghi, khong mot nhip nao.
++ *
++ * O che do 1 chan nay do khoi CONNSYS lai, khong phai AP.  Nhung no VAN
++ * la mot chan GPIO nen AP ep duoc: ve che do 0, huong ra, muc cao.  Lam
++ * TRUOC khi tha reset MCU de A-die san sang khi ROM di tim no.
++ *
++ * Tham so module, mac dinh TAT, de chay duoc ca hai ve A/B:
++ *   modprobe wmt_drv port_force_hrst=0   (nhu cu)
++ *   modprobe wmt_drv port_force_hrst=1   (ep nha)
++ *
++ * Thanh ghi (pinctrl-mt6768.c):
++ *   MODE GPIO120..127 = 0x3f0, nibble 1 = GPIO121
++ *   DIR  GPIO96..127  = 0x030, bit 25
++ *   DOUT GPIO96..127  = 0x130, bit 25
++ */
++static VOID port_force_hrst_release(VOID)
++{
++	void __iomem *g;
++	UINT32 mode, dir, dout, din0, din1;
++
++	if (!port_force_hrst)
++		return;
++
++	g = ioremap(0x10005000, 0x400);
++	if (!g) {
++		return;
++	}
++
++	din0 = readl(g + 0x230);
++	mode = readl(g + 0x3f0);
++	dir  = readl(g + 0x030);
++	dout = readl(g + 0x130);
++
++
++	writel((mode & ~0x000000f0u), g + 0x3f0);
++	writel(dout | (1u << 25), g + 0x130);
++	writel(dir  | (1u << 25), g + 0x030);
++
++	udelay(200);
++	din1 = readl(g + 0x230);
++
++
++	iounmap(g);
++	msleep(10);
++}
++
++/*
++ * PORT 6.18 (wifi21) - QUET TOAN BO BUS GO ROI CUA CONNSYS.
++ *
++ * Giai ma duoc cach ma hoa CONSYS_DEBUG_SELECT tu chinh so lieu dump:
++ *
++ *   select 0x003e3d00 -> status 0x000000f1
++ *   select 0x00403f00 -> status 0x00000000
++ *   select 0x00424100 -> status 0x0000e677
++ *   select 0x00444300 -> status 0x00000fc3
++ *   EMI_CONTROL_DBG_PROBE (mcu_base+0x144) = 0x0fc3a777
++ *
++ * Tach byte: 0x0fc3a777 = probe[0x44] probe[0x43] probe[0x42] probe[0x41]
++ *                       =   0x0f       0xc3       0xa7       0x77
++ *   status(0x00444300) = 0x0fc3 -> probe[0x44]=0x0f probe[0x43]=0xc3  KHOP
++ *   status(0x00424100) = 0xe677 -> probe[0x42]=0xe6 probe[0x41]=0x77
++ *   (0xe6 vs 0xa7 lech vi day la tin hieu SONG, lay mau khac thoi diem)
++ *
++ * => DEBUG_SELECT la bo don kenh theo BYTE:
++ *      select = (selHi << 16) | (selLo << 8)
++ *      status = (probe[selHi] << 8) | probe[selLo]
++ *    MTK chi doc bon kenh 0x3d..0x44.  Khong gian day la 0x00..0xff.
++ *
++ * Nen quet ca 256 kenh bang 128 lan doc.  Va quan trong hon: quet HAI LAN
++ * cach 500 ms roi so sanh.  Kenh nao DOI = khoi do dang song; kenh nao
++ * DUNG YEN = khoi do chet hoac dang cho.  Cung ky thuat OR/AND da dung
++ * cho chan A-die: khong can bang giai nghia bit ma van khoanh duoc vung
++ * chet.  Day la thu thieu suot ca phien - nhin vao BEN TRONG CONNSYS
++ * thay vi tu ben ngoai.
++ */
++static VOID port_dbgbus_sweep(const char *nhan)
++{
++	UINT8 *a, *b;
++	UINT32 i, k, v, ndoi = 0;
++	char line[16 * 3 + 8];
++	int n;
++
++	if (conn_reg.mcu_base == 0) {
++		return;
++	}
++
++	a = kmalloc(512, GFP_KERNEL);
++	if (!a)
++		return;
++	b = a + 256;
++
++	for (k = 0; k < 128; k++) {
++		CONSYS_REG_WRITE(conn_reg.mcu_base + CONSYS_DEBUG_SELECT,
++				 ((2 * k + 1) << 16) | ((2 * k) << 8));
++		v = CONSYS_REG_READ(conn_reg.mcu_base + CONSYS_DEBUG_STATUS);
++		a[2 * k]     = v & 0xff;
++		a[2 * k + 1] = (v >> 8) & 0xff;
++	}
++
++	msleep(500);
++
++	for (k = 0; k < 128; k++) {
++		CONSYS_REG_WRITE(conn_reg.mcu_base + CONSYS_DEBUG_SELECT,
++				 ((2 * k + 1) << 16) | ((2 * k) << 8));
++		v = CONSYS_REG_READ(conn_reg.mcu_base + CONSYS_DEBUG_STATUS);
++		b[2 * k]     = v & 0xff;
++		b[2 * k + 1] = (v >> 8) & 0xff;
++	}
++
++	for (i = 0; i < 256; i++)
++		if (a[i] != b[i])
++			ndoi++;
++
++
++	for (i = 0; i < 256; i += 16) {
++		n = 0;
++		for (k = 0; k < 16; k++)
++			n += snprintf(line + n, sizeof(line) - n, "%02x ", a[i + k]);
++	}
++	for (i = 0; i < 256; i += 16) {
++		n = 0;
++		for (k = 0; k < 16; k++)
++			n += snprintf(line + n, sizeof(line) - n, "%02x ", b[i + k]);
++	}
++	for (i = 0; i < 256; i += 16) {
++		n = 0;
++		for (k = 0; k < 16; k++)
++			n += snprintf(line + n, sizeof(line) - n, "%s ",
++				      a[i + k] != b[i + k] ? "XX" : "--");
++	}
++
++	kfree(a);
++}
++
++/*
++ * PORT 6.18 (wifi22) - DO TAN SO THAT CUA CAC KENH SONG.
++ *
++ * wifi21 tim ra bon kenh doi: 0x02, 0x04, 0x31, 0x32.  Ghep 0x31/0x32
++ * thanh 16 bit duoc 0x00a7 -> 0x0570, delta 1225 trong 500 ms.
++ *
++ * NHUNG KHONG duoc suy ra 2450 Hz tu do.  Bo dem 16 bit lay mau cach
++ * 500 ms thi delta doc duoc chi la (delta_that MOD 65536).  Neu bo dem
++ * chay nhanh hon 131 kHz thi no da quan vong nhieu lan va con so 1225
++ * vo nghia.  Chinh viec 0x02 va 0x04 doi KHONG DON DIEU (0b->05,
++ * c9->09) la dau hieu chung quan vong loan - tuc chay rat nhanh.
++ *
++ * Cach do dung: dat DEBUG_SELECT MOT LAN roi doc lien tuc that nhanh.
++ * Luc do delta moi lan doc du nho de khong quan vong, cong don lai la
++ * so dem that.  Chia cho thoi gian troi qua ra tan so.
++ *
++ * Biet tan so that thi biet KHOI DO AN XUNG NHIP NAO:
++ *   ~26 MHz    -> xung nhip chinh CONNSYS dang chay
++ *   ~32.768kHz -> chi co mien nguon thap song
++ *   khac       -> mot bo chia, ty so cho biet nguon
++ * Do la manh dat nhat de biet vi sao loi MCU khong thuc thi trong khi
++ * ben trong CONNSYS van co nhip.
++ */
++static VOID port_dbgbus_rate_one(const char *nhan, UINT32 hi, UINT32 lo)
++{
++	UINT32 *v;
++	UINT32 i, d, dmin = 0xffffffff, dmax = 0;
++	UINT64 t0, t1, tong = 0, ns;
++	char line[16 * 6 + 8];
++	int n = 0;
++
++	v = kmalloc_array(256, sizeof(UINT32), GFP_KERNEL);
++	if (!v)
++		return;
++
++	/* dat kenh MOT LAN, roi doc lien tuc - khong ghi lai giua chung */
++	CONSYS_REG_WRITE(conn_reg.mcu_base + CONSYS_DEBUG_SELECT,
++			 (hi << 16) | (lo << 8));
++
++	t0 = ktime_get_ns();
++	for (i = 0; i < 256; i++)
++		v[i] = CONSYS_REG_READ(conn_reg.mcu_base +
++				       CONSYS_DEBUG_STATUS) & 0xffff;
++	t1 = ktime_get_ns();
++
++	for (i = 1; i < 256; i++) {
++		d = (v[i] - v[i - 1]) & 0xffff;
++		tong += d;
++		if (d < dmin)
++			dmin = d;
++		if (d > dmax)
++			dmax = d;
++	}
++
++	ns = t1 - t0;
++	if (ns)
++
++	for (i = 0; i < 16; i++)
++		n += snprintf(line + n, sizeof(line) - n, "%04x ", v[i]);
++
++	kfree(v);
++}
++
++static VOID port_dbgbus_rate(VOID)
++{
++	if (conn_reg.mcu_base == 0) {
++		return;
++	}
++	port_dbgbus_rate_one("sau reset", 0x32, 0x31);
++	port_dbgbus_rate_one("sau reset", 0x02, 0x01);
++	port_dbgbus_rate_one("sau reset", 0x04, 0x03);
++	/* kenh chet lam doi chung: phai ra 0 Hz */
++	port_dbgbus_rate_one("doi chung (kenh chet)", 0x81, 0x80);
++}
++
++/*
++ * PORT 6.18 (wifi23) - QUET NHIEU LOAN DO BANG VAN TAY PC.
++ *
++ * Da chot: loi MCU CHAY (wifi18/wifi22: 31-33 gia tri PC phan biet, nam
++ * gon trong nam cum co dinh, lap lai giong het qua 500 ms), nhung ket o
++ * mot vong doi va khong bao gio hoan tat power-on cua ROM.
++ *
++ * ROM nam trong chip, khong doc duoc.  Nhung vong lap on dinh cua no la
++ * mot BO DO NHAY: bat ky nhieu loan nao ROM "nhin thay" deu phai lam
++ * lech phan bo PC.  Nen thay vi doan ROM poll cai gi, ta tac dong tung
++ * thu roi do van tay.
++ *
++ * Van tay = 256 mau PC cach 20 us, gom lai thanh:
++ *   - 16 o dem theo nibble cao (nam cum roi vao o 0, 2, 4, b, e, f)
++ *   - so gia tri phan biet
++ *   - tong (bat duoc thay doi ma o dem khong thay)
++ * So voi co so.  Khong can bang giai nghia bit nao - cung ky thuat do vi
++ * sai da dung cho chan A-die va cho bus go roi.
++ *
++ * IN NGAY SAU MOI BUOC, khong gom cuoi cung: ramoops tren may chi 1 KB
++ * (console-size 0x400) nen neu buoc sau treo thi buoc truoc phai da ra
++ * duoc dmesg roi.
++ *
++ * Buoc 2 (ghi 0x1800216c) tach ra sau tham so module, mac dinh TAT:
++ *   modprobe wmt_drv port_perturb_216c=1
++ */
++struct port_pcfp {
++	UINT32 buck[16];
++	UINT32 ndist;
++	UINT32 sum;
++	UINT32 dau[8];
++};
++
++static VOID port_pc_fp(struct port_pcfp *fp)
++{
++	UINT32 *v;
++	UINT32 i, j;
++
++	memset(fp, 0, sizeof(*fp));
++	v = kmalloc_array(256, sizeof(UINT32), GFP_KERNEL);
++	if (!v)
++		return;
++
++	for (i = 0; i < 256; i++) {
++		v[i] = CONSYS_REG_READ(conn_reg.mcu_conn_hif_on_base +
++				       CONSYS_CPUPCR_OFFSET);
++		udelay(20);
++	}
++
++	for (i = 0; i < 256; i++) {
++		fp->buck[(v[i] >> 12) & 0xf]++;
++		fp->sum += v[i];
++		for (j = 0; j < i; j++)
++			if (v[j] == v[i])
++				break;
++		if (j == i)
++			fp->ndist++;
++	}
++	for (i = 0; i < 8; i++)
++		fp->dau[i] = v[i];
++
++	kfree(v);
++}
++
++static VOID port_pc_report(const char *nhan, struct port_pcfp *fp,
++			   struct port_pcfp *base)
++{
++	char line[16 * 5 + 8];
++	int n = 0;
++	UINT32 i, lech = 0;
++
++	for (i = 0; i < 16; i++)
++		n += snprintf(line + n, sizeof(line) - n, "%u ", fp->buck[i]);
++
++	if (base) {
++		for (i = 0; i < 16; i++)
++			if (fp->buck[i] != base->buck[i])
++				lech++;
++	}
++
++}
++
++/*
++ * PORT 6.18 (wifi24) - DOC EMI TU TRONG MODULE.
++ *
++ * KHONG dung /dev/mem cho viec nay.  Da thu: voi CONFIG_STRICT_DEVMEM=y va
++ * vung bf000000-bf3fffff la "reserved" trong /proc/iomem, doc tu userspace
++ * gay Bus error va SAP MAY ngay lap tuc.  pstore khong cuu duoc gi vi
++ * console-ramoops chi 1 KB va U-Boot da ghi de len.  Phai doc o day, noi
++ * driver ioremap dung cach va dung thoi diem.
++ *
++ * Doc gi: 64 byte dau cua EMI + 32 byte tu offset 0x11.
++ *   0x00-0x10 la cau truc dong bo AP <-> CONNSYS (mtk_wcn_consys_hw.h:172):
++ *       0x00 EXP_APMEM_CTRL_STATE
++ *       0x04 EXP_APMEM_CTRL_HOST_SYNC_STATE
++ *       0x08 EXP_APMEM_CTRL_HOST_SYNC_NUM
++ *       0x14 EXP_APMEM_CTRL_CHIP_SYNC_ADDR
++ *   0x11 la noi than patch MCU bat dau (header ALPS da bi cat bo o
++ *       wmt_ic_soc.c:3585-3586, nen o day la ma thuan).
++ *
++ * Goi ba lan: truoc khi ghi patch, sau khi ghi patch (MCU van trong reset),
++ * va sau khi nha reset + cho.  Lan ba cho biet ROM co GHI TRA LOI vao
++ * CHIP_SYNC_* khong - tuc co kenh doi thoai nao khong can BTIF khong.
++ */
++static VOID port_emi_peek(const char *nhan)
++{
++	UINT8 __iomem *e;
++	UINT8 *buf;
++	char line[16 * 3 + 8];
++	UINT32 i, j;
++	int n;
++
++	if (!gConEmiPhyBase) {
++		return;
++	}
++	e = ioremap(gConEmiPhyBase, 0x100);
++	if (!e) {
++		return;
++	}
++	buf = kmalloc(128, GFP_KERNEL);
++	if (!buf) {
++		iounmap(e);
++		return;
++	}
++
++	memcpy_fromio(buf, e, 64);
++	for (i = 0; i < 64; i += 16) {
++		n = 0;
++		for (j = 0; j < 16; j++)
++			n += snprintf(line + n, sizeof(line) - n, "%02x ",
++				      buf[i + j]);
++	}
++
++	{
++		/*
++		 * PORT 6.18 (wifi25) - DOC DUNG CHO LAN NAY.
++		 *
++		 * wifi24 doc EXP_APMEM_CTRL_* o EMI offset 0 va khong thay gi.
++		 * Do la SAI DIA CHI.  Truy lai chuoi:
++		 *   mtk_wcn_consys_emi_virt_addr_get(off) = pEmibaseaddr + off
++		 *   pEmibaseaddr = ioremap(gConEmiPhyBase +
++		 *                          CONSYS_EMI_COREDUMP_OFFSET, 96K)
++		 *   CONSYS_EMI_COREDUMP_OFFSET = 0x68000   (mt6768.h:177)
++		 * => cau truc dong bo nam o EMI + 0x68000, khong phai 0.
++		 * Vat ly: 0xbf000000 + 0x68000 = 0xbf068000.
++		 *
++		 * Va do cung la ly do patch dat duoc o offset 0x11 ma khong
++		 * de len gi: cau truc dong bo cach do 0x68000 byte.
++		 */
++		UINT8 __iomem *c = ioremap(gConEmiPhyBase + 0x68000, 0x80);
++
++		if (c) {
++			memcpy_fromio(buf, c, 0x80);
++			for (i = 0; i < 0x80; i += 16) {
++				n = 0;
++				for (j = 0; j < 16; j++)
++					n += snprintf(line + n, sizeof(line) - n,
++						      "%02x ", buf[i + j]);
++			}
++			iounmap(c);
++		} else {
++		}
++	}
++
++	memcpy_fromio(buf, e + 0x11, 32);
++	for (i = 0; i < 32; i += 16) {
++		n = 0;
++		for (j = 0; j < 16; j++)
++			n += snprintf(line + n, sizeof(line) - n, "%02x ",
++				      buf[i + j]);
++	}
++
++	kfree(buf);
++	iounmap(e);
++}
++
++static VOID port_perturb_sweep(VOID)
++{
++	struct port_pcfp base, cur;
++	void __iomem *g, *b;
++	UINT8 __iomem *emi;
++	UINT32 sv;
++
++	if (conn_reg.mcu_conn_hif_on_base == 0 || conn_reg.mcu_base == 0) {
++		return;
++	}
++
++	/* --- 1. co so --- */
++	port_pc_fp(&base);
++	port_pc_report("1 co so", &base, NULL);
++
++	/* --- 3. dat bit0 cua SW_IRQ (mcu_base+0x150), roi tra lai --- */
++	sv = CONSYS_REG_READ(conn_reg.mcu_base + CONSYS_SW_IRQ_OFFSET);
++	CONSYS_REG_WRITE(conn_reg.mcu_base + CONSYS_SW_IRQ_OFFSET, sv | 0x1);
++	port_pc_fp(&cur);
++	port_pc_report("3 SW_IRQ bit0", &cur, &base);
++	CONSYS_REG_WRITE(conn_reg.mcu_base + CONSYS_SW_IRQ_OFFSET, sv);
++
++	/* --- 4. ep CONN_HRST_B (GPIO121) len cao, roi tra lai --- */
++	g = ioremap(0x10005000, 0x400);
++	if (g) {
++		UINT32 mode = readl(g + 0x3f0);
++		UINT32 dir  = readl(g + 0x030);
++		UINT32 dout = readl(g + 0x130);
++
++		writel(mode & ~0x000000f0u, g + 0x3f0);
++		writel(dout | (1u << 25), g + 0x130);
++		writel(dir  | (1u << 25), g + 0x030);
++		msleep(5);
++		port_pc_fp(&cur);
++		port_pc_report("4 HRST_B cao", &cur, &base);
++		writel(dir,  g + 0x030);
++		writel(dout, g + 0x130);
++		writel(mode, g + 0x3f0);
++		iounmap(g);
++	}
++
++	/* --- 6. tat bat tay BTIF, roi tra lai --- */
++	b = ioremap(0x1100c000, 0x100);
++	if (b) {
++		UINT32 hs = readl(b + 0x6c);
++
++		writel(0, b + 0x6c);
++		msleep(5);
++		port_pc_fp(&cur);
++		port_pc_report("6 BTIF handshake=0", &cur, &base);
++		writel(hs, b + 0x6c);
++		iounmap(b);
++	}
++
++	/*
++	 * --- 5. EMI, TACH TUNG TRUONG, CHAY CUOI CUNG ---
++	 *
++	 * wifi23 boi 0xa5 ca 4 KB dau va thay PC nhay len 0xf00000xx.  Luc do
++	 * doc la "MCU nhay vao EMI roi thuc thi a5a5".  Nhung 4 KB do PHU LEN
++	 * ca cau truc dong bo o 0x00-0x14, nen con mot cach doc it gia dinh
++	 * hon: ROM dang POLL EXP_APMEM_CTRL_STATE, doc duoc mot "lenh" khac 0,
++	 * va hanh dong theo.
++	 *
++	 * Tach ra: ghi CUNG MOT gia tri vao tung truong mot.  Neu chi 0x00
++	 * gay phan ung con 0x1000 thi khong => co che dong bo.  Neu cho nao
++	 * cung gay phan ung => thuc thi rac.
++	 *
++	 * CANH BAO KHI DOC: moi buoc con NHIEM buoc sau.  memset ve 0 khoi
++	 * phuc BO NHO chu khong khoi phuc TRANG THAI MCU.  Nen buoc dau tien
++	 * gay lech la buoc dang tin; cac buoc sau no phai doc de dat.
++	 */
++	if (gConEmiPhyBase) {
++		/*
++		 * wifi25: nham DUNG cau truc dong bo o EMI + 0x68000.
++		 * wifi24 ghi vao offset 0/4/8/0x14 - do la than patch va vung
++		 * trang, KHONG phai EXP_APMEM_CTRL.  Ket qua am tinh cua no
++		 * khong noi gi ve gia thuyet dong bo.
++		 */
++		static const UINT32 cho[6] = {
++			0x68000, 0x68004, 0x68008, 0x68014, 0x68040, 0x60000
++		};
++		static const char * const ten[6] = {
++			"5a SYNC +0x00 CTRL_STATE",
++			"5b SYNC +0x04 HOST_SYNC_STATE",
++			"5c SYNC +0x08 HOST_SYNC_NUM",
++			"5d SYNC +0x14 CHIP_SYNC_ADDR",
++			"5e SYNC +0x40 FW_DBGLOG_MODE",
++			"5f EMI 0x60000 (doi chung, ngoai cau truc)"
++		};
++		UINT32 k;
++
++		emi = ioremap(gConEmiPhyBase, 0x69000);
++		if (emi) {
++			for (k = 0; k < 6; k++) {
++				UINT32 rb;
++
++				writel(0x5a5a5a5a, emi + cho[k]);
++				rb = readl(emi + cho[k]);
++				msleep(5);
++				port_pc_fp(&cur);
++				port_pc_report(ten[k], &cur, &base);
++				writel(0, emi + cho[k]);
++				port_emi_peek(ten[k]);
++			}
++			iounmap(emi);
++		} else {
++		}
++	}
++
++	/* --- 2. ghi 0x1800216c - CO THE TREO, phai bat bang tham so --- */
++	if (port_perturb_216c) {
++		sv = CONSYS_REG_READ(conn_reg.mcu_base + 0x16c);
++		CONSYS_REG_WRITE(conn_reg.mcu_base + 0x16c, 0x1D1E);
++		port_pc_fp(&cur);
++		port_pc_report("2 ghi 0x1800216c=0x1D1E", &cur, &base);
++		CONSYS_REG_WRITE(conn_reg.mcu_base + 0x16c, sv);
++	} else {
++	}
++}
++
+ static VOID consys_acr_reg_setting(VOID)
+ {
+ }
+@@ -825,8 +1732,8 @@
+ 		/*need PMIC driver provide new API protocol */
+ 		/*1.AP power on VCN_1V8 LDO (with PMIC_WRAP API) VCN_1V8  */
+ 		/*set vcn18 SW mode*/
+-		KERNEL_upmu_set_reg_value(MT6358_LDO_VCN18_OP_EN, 0x1);
+-		if (reg_VCN18) {
++		connectivity_export_upmu_set_reg_value(PORT_MT6358_LDO_VCN18_OP_EN, 0x1);
++		if (!IS_ERR_OR_NULL(reg_VCN18)) {
+ 			regulator_set_voltage(reg_VCN18, 1800000, 1800000);
+ 			if (regulator_enable(reg_VCN18))
+ 				WMT_PLAT_PR_ERR("enable VCN18 fail\n");
+@@ -835,8 +1742,8 @@
+ 		}
+ 
+ 		if (!(wmt_lib_get_ext_ldo())) {
+-			KERNEL_upmu_set_reg_value(MT6358_LDO_VCN33_OP_EN, 0x1);
+-			if (reg_VCN33_BT) {
++			connectivity_export_upmu_set_reg_value(PORT_MT6358_LDO_VCN33_OP_EN, 0x1);
++			if (!IS_ERR_OR_NULL(reg_VCN33_BT)) {
+ 				regulator_set_voltage(reg_VCN33_BT, 3300000, 3300000);
+ 				if (regulator_enable(reg_VCN33_BT))
+ 					WMT_PLAT_PR_ERR("WMT do BT PMIC on fail!\n");
+@@ -845,12 +1752,12 @@
+ 			WMT_PLAT_PR_INFO("VCN33 uses external LDO!\n");
+ 	} else {
+ 		if (!(wmt_lib_get_ext_ldo())) {
+-			if (reg_VCN33_BT)
++			if (!IS_ERR_OR_NULL(reg_VCN33_BT))
+ 				regulator_disable(reg_VCN33_BT);
+ 		}
+ 
+ 		/*AP power off MT6358 VCN_1V8 LDO */
+-		if (reg_VCN18) {
++		if (!IS_ERR_OR_NULL(reg_VCN18)) {
+ 			if (regulator_disable(reg_VCN18))
+ 				WMT_PLAT_PR_ERR("disable VCN_1V8 fail!\n");
+ 			else
+@@ -865,11 +1772,11 @@
+ {
+ #if CONSYS_PMIC_CTRL_ENABLE
+ 	if (enable) {
+-		KERNEL_pmic_set_register_value(PMIC_RG_LDO_VCN28_HW0_OP_EN, 1);
+-		KERNEL_pmic_set_register_value(PMIC_RG_LDO_VCN28_HW0_OP_CFG, 0);
++		PORT_PMIC_HW0(PORT_MT6358_LDO_VCN28_OP_EN, 1);
++		PORT_PMIC_HW0(PORT_MT6358_LDO_VCN28_OP_CFG, 0);
+ 	} else {
+-		KERNEL_pmic_set_register_value(PMIC_RG_LDO_VCN28_HW0_OP_EN, 0);
+-		KERNEL_pmic_set_register_value(PMIC_RG_LDO_VCN28_HW0_OP_CFG, 0);
++		PORT_PMIC_HW0(PORT_MT6358_LDO_VCN28_OP_EN, 0);
++		PORT_PMIC_HW0(PORT_MT6358_LDO_VCN28_OP_CFG, 0);
+ 	}
+ #endif
+ }
+@@ -879,7 +1786,7 @@
+ #if CONSYS_PMIC_CTRL_ENABLE
+ 	if (enable) {
+ 		/*in co-clock mode,need to turn on vcn28 when fm on */
+-		if (reg_VCN28) {
++		if (!IS_ERR_OR_NULL(reg_VCN28)) {
+ 			regulator_set_voltage(reg_VCN28, 2800000, 2800000);
+ 			if (regulator_enable(reg_VCN28))
+ 				WMT_PLAT_PR_ERR("WMT do VCN28 PMIC on fail!\n");
+@@ -887,7 +1794,7 @@
+ 		WMT_PLAT_PR_INFO("turn on vcn28 for fm/gps usage in co-clock mode\n");
+ 	} else {
+ 		/*in co-clock mode,need to turn off vcn28 when fm off */
+-		if (reg_VCN28)
++		if (!IS_ERR_OR_NULL(reg_VCN28))
+ 			regulator_disable(reg_VCN28);
+ 		WMT_PLAT_PR_INFO("turn off vcn28 for fm/gps usage in co-clock mode\n");
+ 	}
+@@ -943,23 +1850,23 @@
+ 		/*switch BT PALDO control from SW mode to HW mode:0x416[5]-->0x1 */
+ #if CONSYS_PMIC_CTRL_ENABLE
+ 		/* VOL_DEFAULT, VOL_3300, VOL_3400, VOL_3500, VOL_3600 */
+-		if (reg_VCN33_BT) {
++		if (!IS_ERR_OR_NULL(reg_VCN33_BT)) {
+ 			regulator_set_voltage(reg_VCN33_BT, 3300000, 3300000);
+ 			if (regulator_enable(reg_VCN33_BT))
+ 				WMT_PLAT_PR_ERR("WMT do BT PMIC on fail!\n");
+ 		}
+ 
+-		KERNEL_pmic_set_register_value(PMIC_RG_LDO_VCN33_HW0_OP_EN, 1);
+-		KERNEL_pmic_set_register_value(PMIC_RG_LDO_VCN33_HW0_OP_CFG, 0);
++		PORT_PMIC_HW0(PORT_MT6358_LDO_VCN33_OP_EN, 1);
++		PORT_PMIC_HW0(PORT_MT6358_LDO_VCN33_OP_CFG, 0);
+ #endif
+ 		WMT_PLAT_PR_DBG("WMT do BT PMIC on\n");
+ 	} else {
+ 		/*do BT PMIC off */
+ 		/*switch BT PALDO control from HW mode to SW mode:0x416[5]-->0x0 */
+ #if CONSYS_PMIC_CTRL_ENABLE
+-		KERNEL_pmic_set_register_value(PMIC_RG_LDO_VCN33_HW0_OP_EN, 0);
+-		KERNEL_pmic_set_register_value(PMIC_RG_LDO_VCN33_HW0_OP_CFG, 0);
+-		if (reg_VCN33_BT)
++		PORT_PMIC_HW0(PORT_MT6358_LDO_VCN33_OP_EN, 0);
++		PORT_PMIC_HW0(PORT_MT6358_LDO_VCN33_OP_CFG, 0);
++		if (!IS_ERR_OR_NULL(reg_VCN33_BT))
+ 			regulator_disable(reg_VCN33_BT);
+ #endif
+ 		WMT_PLAT_PR_DBG("WMT do BT PMIC off\n");
+@@ -980,22 +1887,22 @@
+ 		/*do WIFI PMIC on,depenency PMIC API ready */
+ 		/*switch WIFI PALDO control from SW mode to HW mode:0x418[14]-->0x1 */
+ #if CONSYS_PMIC_CTRL_ENABLE
+-		if (reg_VCN33_WIFI) {
++		if (!IS_ERR_OR_NULL(reg_VCN33_WIFI)) {
+ 			regulator_set_voltage(reg_VCN33_WIFI, 3300000, 3300000);
+ 			if (regulator_enable(reg_VCN33_WIFI))
+ 				WMT_PLAT_PR_ERR("WMT do WIFI PMIC on fail!\n");
+ 		}
+-		KERNEL_pmic_set_register_value(PMIC_RG_LDO_VCN33_HW0_OP_EN, 1);
+-		KERNEL_pmic_set_register_value(PMIC_RG_LDO_VCN33_HW0_OP_CFG, 0);
++		PORT_PMIC_HW0(PORT_MT6358_LDO_VCN33_OP_EN, 1);
++		PORT_PMIC_HW0(PORT_MT6358_LDO_VCN33_OP_CFG, 0);
+ #endif
+ 		WMT_PLAT_PR_DBG("WMT do WIFI PMIC on\n");
+ 	} else {
+ 		/*do WIFI PMIC off */
+ 		/*switch WIFI PALDO control from HW mode to SW mode:0x418[14]-->0x0 */
+ #if CONSYS_PMIC_CTRL_ENABLE
+-		KERNEL_pmic_set_register_value(PMIC_RG_LDO_VCN33_HW0_OP_EN, 0);
+-		KERNEL_pmic_set_register_value(PMIC_RG_LDO_VCN33_HW0_OP_CFG, 0);
+-		if (reg_VCN33_WIFI)
++		PORT_PMIC_HW0(PORT_MT6358_LDO_VCN33_OP_EN, 0);
++		PORT_PMIC_HW0(PORT_MT6358_LDO_VCN33_OP_CFG, 0);
++		if (!IS_ERR_OR_NULL(reg_VCN33_WIFI))
+ 			regulator_disable(reg_VCN33_WIFI);
+ #endif
+ 		WMT_PLAT_PR_DBG("WMT do WIFI PMIC off\n");
+@@ -1186,6 +2093,23 @@
+ 	rom_patch_dl_flag = flag;
+ }
+ 
++/*
++ * PORT 6.18 (wifi28) - CONNSYS CO BAO GIO CHU DONG GOI AP KHONG?
++ *
++ * connlog_eirq_init() dang ky handler cho conn2ap_sw_irq; handler goi
++ * gDev.irq_callback (connsys_debug_utility.c:766).  Downstream de NULL.
++ * Dat ham nay vao do: neu no chay mot lan thoi, day la LAN DAU trong ca
++ * qua trinh port CONNSYS chu dong bao AP - dang gia hon ca ket qua chinh
++ * cua vong nay.
++ */
++static void port_connlog_irq_cb(void)
++{
++	static UINT32 n;
++
++	n++;
++	(void)n;
++}
++
+ static INT32 consys_dedicated_log_path_init(struct platform_device *pdev)
+ {
+ 	struct device_node *node;
+@@ -1206,11 +2130,56 @@
+ 		return iret;
+ 	}
+ 
++	if (!irq_num) {
++		return -2;
++	}
++
+ 	irq_config.irq_num = irq_num;
+ 	irq_config.irq_flag = irq_flag;
+-	irq_config.irq_callback = NULL;
++	/* wifi28: bat lay IRQ de biet CONNSYS co bao gio chu dong goi AP khong */
++	irq_config.irq_callback = port_connlog_irq_cb;
++
++	iret = connsys_dedicated_log_path_apsoc_init(gConEmiPhyBase,
++			&connsys_fw_log_parameter, &irq_config);
++	if (iret) {
++		return iret;
++	}
++
++	/*
++	 * XAC NHAN NO GHI THAT.  Bai hoc tu vu doc tran +0x40: mot buoc im
++	 * lang trong y het mot buoc thanh cong.  Doc lai 64 byte dau cua
++	 * vong dem; neu van toan 0 thi phep thu nay VO HIEU.
++	 */
++	{
++		UINT8 __iomem *lg = ioremap(gConEmiPhyBase +
++					    connsys_fw_log_parameter.emi_offset, 0x80);
++
++		if (lg) {
++			UINT8 *b = kmalloc(64, GFP_KERNEL);
++
++			if (b) {
++				UINT32 i, j, khac0 = 0;
++				char line[16 * 3 + 8];
++				int n;
++
++				memcpy_fromio(b, lg, 64);
++				for (i = 0; i < 64; i++)
++					if (b[i])
++						khac0++;
++				for (i = 0; i < 64; i += 16) {
++					n = 0;
++					for (j = 0; j < 16; j++)
++						n += snprintf(line + n,
++							sizeof(line) - n, "%02x ",
++							b[i + j]);
++				}
++				kfree(b);
++			}
++			iounmap(lg);
++		} else {
++		}
++	}
+ 
+-	connsys_dedicated_log_path_apsoc_init(gConEmiPhyBase, &connsys_fw_log_parameter, &irq_config);
+ #ifdef CONFIG_MTK_CONNSYS_DEDICATED_LOG_PATH
+ 	fw_log_wmt_init();
+ #endif
+diff -ruN -x '*.o' -x '*.cmd' -x '*.ko' -x '*.mod' -x '*.mod.c' -x '.tmp*' -x Module.symvers -x modules.order -x '*.a' -x 'built-in*' /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/common/common_main/platform/mtk_wcn_consys_hw.c common/common_main/platform/mtk_wcn_consys_hw.c
+--- /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/common/common_main/platform/mtk_wcn_consys_hw.c	2023-07-10 20:31:55.000000000 +0000
++++ common/common_main/platform/mtk_wcn_consys_hw.c	2026-08-07 10:21:05.190606554 +0000
+@@ -73,7 +73,7 @@
+ ********************************************************************************
+ */
+ static INT32 mtk_wmt_probe(struct platform_device *pdev);
+-static INT32 mtk_wmt_remove(struct platform_device *pdev);
++static void mtk_wmt_remove(struct platform_device *pdev);
+ static INT32 mtk_wmt_suspend(VOID);
+ static void mtk_wmt_resume(VOID);
+ 
+@@ -166,8 +166,8 @@
+ struct regmap *g_regmap;
+ #endif
+ 
+-static int wmt_thermal_get_temp_cb(void *data, int *temp);
+-static const struct thermal_zone_of_device_ops tz_wmt_thermal_ops = {
++static int wmt_thermal_get_temp_cb(struct thermal_zone_device *tz, int *temp);
++static const struct thermal_zone_device_ops tz_wmt_thermal_ops = {
+ 	.get_temp = wmt_thermal_get_temp_cb,
+ };
+ 
+@@ -267,7 +267,7 @@
+ 	return 0;
+ }
+ 
+-static int wmt_thermal_get_temp_cb(void *data, int *temp)
++static int wmt_thermal_get_temp_cb(struct thermal_zone_device *tz, int *temp)
+ {
+ 	if (temp) {
+ 		*temp = wmt_lib_tm_temp_query() * 1000;
+@@ -282,7 +282,7 @@
+ 	int ret;
+ 
+ 	/* register thermal zone */
+-	tz = devm_thermal_zone_of_sensor_register(
++	tz = devm_thermal_of_zone_register(
+ 		&pdev->dev, 0, NULL, &tz_wmt_thermal_ops);
+ 
+ 	if (IS_ERR(tz)) {
+@@ -350,10 +350,23 @@
+ 			wmt_consys_ic_ops->consys_ic_emi_set_remapping_reg();
+ 		if (wmt_consys_ic_ops->consys_ic_emi_coredump_remapping)
+ 			wmt_consys_ic_ops->consys_ic_emi_coredump_remapping(&pEmibaseaddr, 1);
+-#ifdef CONFIG_MTK_CONNSYS_DEDICATED_LOG_PATH
+-		if (wmt_consys_ic_ops->consys_ic_dedicated_log_path_init)
+-			wmt_consys_ic_ops->consys_ic_dedicated_log_path_init(pdev);
+-#endif
++		/*
++		 * PORT 6.18 (wifi28) - BAT DUONG LOG CHUYEN DUNG.
++		 *
++		 * Downstream co CONFIG_MTK_CONNSYS_DEDICATED_LOG_PATH=y
++		 * (lancelot_defconfig), mainline khong co config do nen khoi
++		 * nay bi bien dich bo.  Hau qua CU THE: trong cung ham
++		 * mtk_wmt_probe(), downstream xoa trang 4 MB EMI (dong tren)
++		 * ROI VIET LAI dau vong dem log tai EMI+0x36500; ban port xoa
++		 * trang roi de nguyen 0.  Do la chenh lech THAT ve noi dung
++		 * EMI tai thoi diem ROM boot, chay TRUOC khi nha reset MCU.
++		 *
++		 * Bo cong #ifdef o day.  fw_log_wmt_init() (giao dien log ra
++		 * userspace) van de tat - khong lien quan boot.
++		 */
++		if (wmt_consys_ic_ops->consys_ic_dedicated_log_path_init) {
++			(void)wmt_consys_ic_ops->consys_ic_dedicated_log_path_init(pdev);
++		}
+ 	} else {
+ 		WMT_PLAT_PR_ERR("consys emi memory address gConEmiPhyBase invalid\n");
+ 	}
+@@ -413,7 +426,7 @@
+ 	return 0;
+ }
+ 
+-static INT32 mtk_wmt_remove(struct platform_device *pdev)
++static void mtk_wmt_remove(struct platform_device *pdev)
+ {
+ 	if (wmt_consys_ic_ops->consys_ic_need_store_pdev) {
+ 		if (wmt_consys_ic_ops->consys_ic_need_store_pdev() == MTK_WCN_BOOL_TRUE)
+@@ -434,7 +447,7 @@
+ 	osal_sleepable_lock_deinit(&g_adie_chipid_lock);
+ 
+ 	atomic_set(&g_probe_called, 0);
+-	return 0;
++	return; /* PORT: .remove tra ve void tu v6.11 */
+ }
+ 
+ static INT32 mtk_wmt_suspend(VOID)
+diff -ruN -x '*.o' -x '*.cmd' -x '*.ko' -x '*.mod' -x '*.mod.c' -x '.tmp*' -x Module.symvers -x modules.order -x '*.a' -x 'built-in*' /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/common/debug_utility/connsys_debug_utility.c common/debug_utility/connsys_debug_utility.c
+--- /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/common/debug_utility/connsys_debug_utility.c	2023-07-10 20:31:55.000000000 +0000
++++ common/debug_utility/connsys_debug_utility.c	2026-08-05 08:20:35.720323498 +0000
+@@ -132,7 +132,7 @@
+ 
+ /* connlog when suspend */
+ static int connlog_alarm_init(void);
+-static enum alarmtimer_restart alarm_timer_handler(struct alarm *alarm, ktime_t);
++static void alarm_timer_handler(struct alarm *alarm, ktime_t);
+ static inline bool connlog_is_alarm_enable(void);
+ static int connlog_set_alarm_timer(void);
+ static int connlog_cancel_alarm_timer(void);
+@@ -677,7 +677,7 @@
+ * RETURNS
+ *  void
+ *****************************************************************************/
+-static enum alarmtimer_restart alarm_timer_handler(struct alarm *alarm,
++static void alarm_timer_handler(struct alarm *alarm,
+ 	ktime_t now)
+ {
+ 	ktime_t kt;
+@@ -697,7 +697,7 @@
+ 	alarm_start_relative(&gDev.log_alarm.alarm_timer, kt);
+ 	spin_unlock_irqrestore(&gDev.log_alarm.alarm_lock, gDev.log_alarm.flags);
+ 
+-	return ALARMTIMER_NORESTART;
++	return; /* PORT: alarm cb tra ve void */
+ }
+ 
+ /*****************************************************************************

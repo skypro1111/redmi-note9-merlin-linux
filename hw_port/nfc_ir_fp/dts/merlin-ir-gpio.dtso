@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+/*
+ * Xiaomi Redmi Note 9 (merlin): ALTERNATIVE IR transmitter, bit-banged on
+ * GPIO12 by the mainline gpio-ir-tx driver instead of the SoC PWM.
+ *
+ * NOT TESTED ON HARDWARE. Use it only as a cross-check: if a receiver decodes
+ * this one and not pwm-ir-tx, the PWM clock is at fault (NOTES.md, part B).
+ * Do not apply it together with merlin-ir-pwm.dtbo.
+ *
+ * Needs drivers/gpio-ir-tx/gpio-ir-tx.ko (CONFIG_IR_GPIO_TX is not set in the
+ * running kernel; the module is an unchanged copy of the mainline file).
+ * The driver keeps interrupts off for a whole pulse (9 ms for a NEC header).
+ */
+
+/dts-v1/;
+/plugin/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/pinctrl/mediatek,mt6768-pinfunc.h>
+
+&pio {
+	ir_gpio_pins: ir-gpio-pins {
+		/* stock irtx_gpio_led_def@gpio12: GPIO mode, output low, no pull */
+		pins-led {
+			pinmux = <PINMUX_GPIO12__FUNC_GPIO12>;
+			bias-disable;
+			output-low;
+		};
+	};
+};
+
+&{/irled} {
+	status = "disabled";
+};
+
+&{/} {
+	irled-gpio {
+		compatible = "gpio-ir-tx";
+		/* stock pwm_data_invert = 0: the LED is on while the pin is high */
+		gpios = <&pio 12 GPIO_ACTIVE_HIGH>;
+		pinctrl-0 = <&ir_gpio_pins>;
+		pinctrl-names = "default";
+	};
+};

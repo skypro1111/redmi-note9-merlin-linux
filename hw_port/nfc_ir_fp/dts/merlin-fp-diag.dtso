@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+/*
+ * Xiaomi Redmi Note 9 (merlin): DIAGNOSTIC overlay for the fingerprint
+ * reader, for test/fp_diag.sh. Not a driver binding and not something to
+ * keep in the installed tree.
+ *
+ * NOT TESTED ON HARDWARE. Built on top of
+ * mainline_boot/out/...-connsys-lpreset-hw.dtb. Sources in ../NOTES.md, D.
+ *
+ * It differs from merlin-fp-spidev.dtso (the tree of the first test) in
+ * what the diagnosis needs, not in a correction: no error was found in the
+ * first overlay by comparing it with the vendor kernel.
+ *   - the rail vldo28 is no longer always on: a "regulator-output" node
+ *     hands it to user space, so that the test can switch it off and on in
+ *     the vendor order (stock: off at boot, on in the reader's probe);
+ *   - MISO (GPIO28) and the interrupt (GPIO8) start with a pull-down, so
+ *     that a line nobody drives reads 0;
+ *   - input buffers on for CS, MOSI and clock, so that the test can see in
+ *     the GPIO input register whether the controller's signals reach the
+ *     pads (stock pin table merlin.dws: ies = true on GPIO25..28);
+ *   - reset (GPIO31) starts low, as in the stock pin table.
+ *
+ * spidev refuses generic compatibles, so the node borrows "rohm,dh2228fv",
+ * a part that is not on this board.
+ */
+
+/dts-v1/;
+/plugin/;
+
+#include <dt-bindings/pinctrl/mediatek,mt6768-pinfunc.h>
+
+&pio {
+	/* merlin.dws gpio25..28: mode 2 (SPI2), no pull, ies on */
+	fp_diag_pins: fp-diag-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO25__FUNC_SPI2_CSB>,
+				 <PINMUX_GPIO26__FUNC_SPI2_MO>,
+				 <PINMUX_GPIO27__FUNC_SPI2_CLK>;
+			bias-disable;
+			input-enable;
+		};
+
+		pins-mi {
+			pinmux = <PINMUX_GPIO28__FUNC_SPI2_MI>;
+			input-enable;
+			bias-pull-down;
+		};
+
+		/* stock state_reset_low / state_reset_high: GPIO31, GPIO mode */
+		pins-rst {
+			pinmux = <PINMUX_GPIO31__FUNC_GPIO31>;
+			bias-disable;
+			input-enable;
+			output-low;
+		};
+
+		/* stock fpc,gpio_irq = <&pio 8 0> */
+		pins-irq {
+			pinmux = <PINMUX_GPIO8__FUNC_GPIO8>;
+			input-enable;
+			bias-pull-down;
+		};
+	};
+};
+
+/* gf_spi_tee.c:2060-2069: regulator "vldo28" at 2.8 V */
+&mt6358_vldo28_reg {
+	regulator-min-microvolt = <2800000>;
+	regulator-max-microvolt = <2800000>;
+};
+
+&{/} {
+	/* /sys/devices/platform/fp-rail/state: "enabled" / "disabled" */
+	fp-rail {
+		compatible = "regulator-output";
+		vout-supply = <&mt6358_vldo28_reg>;
+	};
+};
+
+&spi2 {
+	pinctrl-0 = <&fp_diag_pins>;
+	pinctrl-names = "default";
+	mediatek,pad-select = <0>;	/* stock spi2: mediatek,pad-select = 0 */
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	status = "okay";
+
+	fp-probe@0 {
+		compatible = "rohm,dh2228fv";
+		reg = <0>;
+		spi-max-frequency = <1000000>;
+	};
+};

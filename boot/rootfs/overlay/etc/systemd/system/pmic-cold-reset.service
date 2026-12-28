@@ -1,0 +1,18 @@
+[Unit]
+Description=Make every watchdog/reboot reset a full PMIC power cycle (MT6358 RG_WDTRSTB_MODE=1)
+# Without it a warm reboot can leave CPUs 1-7 unable to start (kernel stops at "CPU1: failed in
+# unknown state") until USB and battery are removed. The PMIC loses the bit on battery removal and
+# on every reset with the bit set, so it is set again on every boot. See hw_port/TEST_LOG.md.
+DefaultDependencies=no
+After=local-fs.target
+Before=sysinit.target
+
+[Service]
+Type=oneshot
+# pmic_rst.ko sets the bit and refuses to stay loaded (-EAGAIN), so the insmod error is expected
+ExecStart=-/sbin/insmod /usr/local/lib/hw/%v/pmic_rst/pmic_rst.ko mode=1
+ExecStartPost=/bin/grep "^014c: 0207" /sys/kernel/debug/regmap/1000d000.pwrap/registers
+RemainAfterExit=yes
+
+[Install]
+WantedBy=sysinit.target

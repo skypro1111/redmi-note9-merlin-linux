@@ -1,0 +1,10 @@
+[Unit]
+Description=Pick the highest charger input current the attached adapter sustains (SMB1351 AICL)
+# needs the fuel gauge (hw-up gauge, ~95 s after boot) to judge; falls back to 500 mA without it
+After=battery-care.service hw-up.service
+ConditionPathExists=/sys/class/power_supply/smb1351-usb/input_current_limit
+
+[Service]
+Type=oneshot
+
+ExecStart=/usr/local/sbin/charge-tune

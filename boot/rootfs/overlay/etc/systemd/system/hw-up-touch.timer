@@ -1,0 +1,8 @@
+[Unit]
+Description=Touchscreen driver 45 s after boot (boot-confirm runs at 40 s), before Phosh blanks the screen
+
+[Timer]
+OnBootSec=45s
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""modem-call: test client of mobile_mux's voice socket (/run/mdmux-voice.sock, root only).
+  modem-call list                 calls the modem lists now (+CLCC)
+  modem-call dial                 reads the number from stdin (not argv: stays out of ps and the
+                                  shell history), e.g.  read -rs N; echo "$N" | modem-call dial
+  modem-call answer | hangup [idx] | hangup-all
+  modem-call dtmf <tones>         0-9 * # A-D
+  modem-call watch [seconds]      print call events (default 60 s)
+  modem-call ussd <code>          e.g. modem-call ussd '*100#'; prints the network's reply
+  modem-call ussd-reply <text>    answer a USSD menu;  modem-call ussd-cancel
+USSD replies are printed with digit runs of 9 or more masked (they may hold phone numbers).
+Numbers are printed with the last two digits only. The socket refuses emergency and short
+numbers; this tool does not try to get around that."""
+import json, os, re, select, socket, sys, time
+
+SOCK = os.environ.get("MD_VOICE_SOCK", "/run/mdmux-voice.sock")
+STAT = {0: "active", 1: "held", 2: "dialing", 3: "alerting", 4: "incoming", 5: "waiting"}
+
+
+def red(n):
+    return "<num..%s>" % n[-2:] if n and len(n) > 2 else "<num>"
+
+
+def show(calls):
+    if not calls:
+        return "no calls"
+    return "; ".join("idx %d %s %s %s" % (c["idx"], "out" if c["dir"] == 0 else "in",
+                                          STAT.get(c["stat"], c["stat"]), red(c.get("number", "")))
+                     for c in calls)
+
+
+def main(a):
+    if len(a) < 2:
+        print(__doc__)
+        return 2
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.connect(SOCK)
+    except OSError as e:
+        print("modem-call: %s: %s (mobile-data.service up? root?)" % (SOCK, e))
+        return 1
+    f = s.makefile("r")
+    op = a[1]
+    if op == "watch":
+        # raw recv + select: a file object of a socket is dead after its first timeout
+        end = time.time() + (float(a[2]) if len(a) > 2 else 60)
+        print("watching %s for %d s (events only when calls change)" % (SOCK, end - time.time()), flush=True)
+        buf = b""
+        while time.time() < end:
+            r, _, _ = select.select([s], [], [], 1)
+            if not r:
+                continue
+            d = s.recv(65536)
+            if not d:
+                print("modem-call: socket closed")
+                return 1
+            buf += d
+            if b"\n" not in buf:
+                continue
+            *lines, buf = buf.split(b"\n")
+            for line in lines:
+                m = json.loads(line)
+                if m.get("ev") == "ussd":
+                    print("%s  network USSD (%s): %s" % (time.strftime("%H:%M:%S"),
+                          "reply wanted" if m.get("state") == 3 else "notice",
+                          re.sub(r"\d{9,}", lambda x: "<%d digits>" % len(x.group(0)), str(m.get("text") or ""))), flush=True)
+                if m.get("ev") == "calls":
+                    print("%s  %s%s" % (time.strftime("%H:%M:%S"), show(m["calls"]),
+                                        ("  ended: " + ", ".join("idx %d %s" % (e["idx"], e["reason"]) for e in m["ended"]))
+                                        if m.get("ended") else ""), flush=True)
+        return 0
+    req = {"id": 1, "op": {"hangup-all": "hangup_all"}.get(op, op)}
+    if op == "dial":
+        req["number"] = sys.stdin.readline().strip()
+    elif op == "hangup" and len(a) > 2:
+        req["idx"] = int(a[2])
+    elif op == "dtmf":
+        req["tones"] = a[2] if len(a) > 2 else ""
+    elif op == "ussd":
+        req = {"id": 1, "op": "ussd_initiate", "command": a[2] if len(a) > 2 else ""}
+    elif op == "ussd-reply":
+        req = {"id": 1, "op": "ussd_respond", "response": a[2] if len(a) > 2 else ""}
+    elif op == "ussd-cancel":
+        req = {"id": 1, "op": "ussd_cancel"}
+    elif op not in ("list", "answer", "hangup", "hangup-all"):
+        print(__doc__)
+        return 2
+    s.sendall((json.dumps(req) + "\n").encode())
+    s.settimeout(60)
+    while True:
+        line = f.readline()
+        if not line:
+            print("modem-call: socket closed")
+            return 1
+        m = json.loads(line)
+        if m.get("id") == 1:
+            break
+    err = m.get("error")
+    if err:
+        err = re.sub(r"\+?\d{3,}", lambda x: red(x.group(0)), str(err))
+    if op.startswith("ussd"):
+        rep = re.sub(r"\d{9,}", lambda x: "<%d digits>" % len(x.group(0)), str(m.get("reply") or ""))
+        print("%s%s | ussd %s%s" % ("ok" if m.get("ok") else "FAILED", (": " + err) if err else "",
+                                   {1: "done", 3: "waiting for your reply (modem-call ussd-reply <text>)"}.get(m.get("state"), "-"),
+                                   ("\n" + rep) if rep else ""))
+        return 0 if m.get("ok") else 1
+    print("%s%s | %s" % ("ok" if m.get("ok") else "FAILED", (": " + err) if err else "", show(m.get("calls", []))))
+    return 0 if m.get("ok") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

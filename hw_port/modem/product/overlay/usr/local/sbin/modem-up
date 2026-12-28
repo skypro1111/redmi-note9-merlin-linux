@@ -1,0 +1,35 @@
+#!/bin/sh
+# Starts the modem for modem.service: stageb.sh start with the settings of /etc/default/modem,
+# from /usr/local/lib/modem/<kernel release>/. Like hw-up, a guard flag is written before the
+# start and removed afterwards: if a start ever hangs the phone, the flag is still there after the
+# watchdog reset and the modem is not started again until someone removes
+# /var/lib/modem/starting. Exit 0 only when the modem reached READY.
+# Enabling modem.timer is the user's standing consent: this script creates /run/modem-consent and
+# /run/modem-rf-consent (root-owned), which stageb.sh and mobile_mux.py require.
+set -u
+K=$(uname -r)
+D=/usr/local/lib/modem/$K
+FLAG=/var/lib/modem/starting
+[ -x "$D/stageb.sh" ] || { echo "modem: no modem files for kernel $K in $D"; exit 1; }
+if [ -e "$FLAG" ]; then
+	echo "modem: the previous start did not finish (phone reset during the start?): not starting. Remove $FLAG to try again"
+	exit 1
+fi
+if grep -qE "^(ccci_|ccmni)" /proc/modules; then
+	echo "modem: the CCCI modules are already loaded in this boot; one start per boot: reboot first"
+	exit 1
+fi
+mkdir -p /var/lib/modem /var/log/modem
+touch "$FLAG" && sync
+( umask 077; : > /run/modem-consent; : > /run/modem-rf-consent )
+cd "$D" || exit 1
+./stageb.sh start
+rc=$?
+rm -f "$FLAG"; sync
+if [ $rc = 0 ] && ! ./mdctl state 2>/dev/null | grep -q READY; then
+	echo "modem: started but not READY ($(./mdctl state 2>/dev/null)): stopping"
+	./stageb.sh stop
+	rc=3
+fi
+[ $rc = 0 ] && echo "modem: READY" || echo "modem: start failed (stageb.sh rc $rc); reboot before the next try"
+exit $rc

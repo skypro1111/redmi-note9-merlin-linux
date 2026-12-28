@@ -1,0 +1,11 @@
+[Unit]
+Description=Cap CPU frequency by board temperature (keeps clear of the 60 C power-off trip)
+
+[Service]
+ExecStart=/usr/local/sbin/thermal-guard
+Restart=always
+RestartSec=2
+Nice=-10
+
+[Install]
+WantedBy=multi-user.target

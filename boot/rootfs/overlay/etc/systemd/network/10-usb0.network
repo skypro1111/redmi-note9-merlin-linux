@@ -1,0 +1,17 @@
+# Rescue link over the USB cable: the phone is 172.16.42.1 and hands the computer an address.
+[Match]
+Name=usb0
+[Network]
+Address=172.16.42.1/24
+DHCPServer=yes
+LinkLocalAddressing=no
+ConfigureWithoutCarrier=yes
+[DHCPServer]
+PoolOffset=2
+PoolSize=50
+# short leases, forgotten at reboot: the pool must never fill up with stale clients
+DefaultLeaseTimeSec=300
+MaxLeaseTimeSec=600
+PersistLeases=no
+EmitDNS=no
+EmitRouter=no

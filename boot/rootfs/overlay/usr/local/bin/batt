@@ -1,0 +1,11 @@
+#!/bin/sh
+# batt: battery state in one line (fuel gauge mt6358-battery, charger smb1351-usb)
+B=/sys/class/power_supply/mt6358-battery
+C=/sys/class/power_supply/smb1351-usb
+[ -d $B ] || { echo "batt: no fuel gauge ($B): is the driver loaded? (sudo hw-up gauge)"; exit 1; }
+r() { cat "$1" 2>/dev/null; }
+cap=$(r $B/capacity); st=$(r $B/status); uv=$(r $B/voltage_now); ua=$(r $B/current_now); t=$(r $B/temp)
+online=$(r $C/online)
+awk -v cap="$cap" -v st="$st" -v uv="$uv" -v ua="$ua" -v t="$t" -v on="$online" 'BEGIN {
+	printf "%s%%  %s  %.2f V  %+d mA  %.1f C  charger: %s\n", cap, st, uv/1e6, ua/1000, t/10, (on == 1 ? "connected" : "not connected")
+}'

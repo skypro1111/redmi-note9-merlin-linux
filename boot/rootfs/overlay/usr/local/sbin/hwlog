@@ -1,0 +1,30 @@
+#!/bin/sh
+# Appends one line of hardware readings to /var/log/hwlog.csv (run by hwlog.timer every 10 min):
+# time, battery mV, charger status, float mV, hottest zone C, battery C, WiFi signal dBm, router ping ms,
+# fuel gauge % and battery current in mA (minus = discharging); the last two are empty until the
+# gauge module is loaded (hw-up.timer, 95 s after boot). Rows written before 2026-12-12 lack them.
+L=/var/log/hwlog.csv
+H="time,battery_mV,charger,float_mV,max_temp_C,battery_temp_C,wifi_dBm,router_ping_ms,gauge_pct,gauge_mA"
+[ -s $L ] || echo "$H" > $L
+[ "$(head -1 $L)" = "$H" ] || sed -i "1s/.*/$H/" $L
+adc=$(grep -l MT6358 /sys/bus/iio/devices/iio:device*/name 2>/dev/null | head -1 | xargs -r dirname)
+bat=$(awk -v r="$(cat $adc/in_voltage0_raw 2>/dev/null)" -v s="$(cat $adc/in_voltage0_scale 2>/dev/null)" 'BEGIN{printf "%.0f", r*s}')
+P=/sys/class/power_supply/smb1351-usb
+max=0; bt=
+for z in /sys/class/thermal/thermal_zone*; do
+	t=$(cat $z/temp 2>/dev/null) || continue
+	[ "$t" -gt "$max" ] && max=$t
+	[ "$(cat $z/type)" = battery-thermal ] && bt=$((t/1000))
+done
+# Floor for the 4.1 V battery care setting: nobody has yet seen this charger start charging
+# again at 4.1 V. If the battery falls below 3.8 V, give the charger its original 4.4 V target
+# back and leave a line in the journal.
+if [ -n "$bat" ] && [ "$bat" -gt 1000 ] && [ "$bat" -lt 3800 ] && [ "$(cat $P/constant_charge_voltage 2>/dev/null)" != 4400000 ]; then
+	echo 4400000 > $P/constant_charge_voltage && echo "battery at $bat mV: charger float set back to 4.4 V" | systemd-cat -t hwlog -p warning
+fi
+G=/sys/class/power_supply/mt6358-battery
+gp=$(cat $G/capacity 2>/dev/null); gc=$(cat $G/current_now 2>/dev/null); [ -z "$gc" ] || gc=$((gc/1000))
+sig=$(iw dev wlan0 link 2>/dev/null | awk '/signal/{print $2}')
+gw=$(ip -4 route show default dev wlan0 2>/dev/null | awk '{print $3; exit}')
+rtt=$([ -n "$gw" ] && ping -c 1 -W 2 "$gw" 2>/dev/null | sed -n 's/.*time=\([0-9.]*\).*/\1/p')
+echo "$(date +%FT%T),$bat,$(cat $P/status 2>/dev/null),$(( $(cat $P/constant_charge_voltage 2>/dev/null || echo 0)/1000 )),$((max/1000)),$bt,$sig,$rtt,$gp,$gc" >> $L

@@ -1,0 +1,6 @@
+[Unit]
+Description=Log battery, temperature and WiFi readings to /var/log/hwlog.csv
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/hwlog

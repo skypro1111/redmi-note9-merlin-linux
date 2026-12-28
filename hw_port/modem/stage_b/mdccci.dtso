@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Stage B: the device tree nodes the ported CCCI modules bind to.
+ * Applied by build_dtb.sh on top of the stage A tree (…-mdresv.dtb), which
+ * already has the two no-map blocks (modem 0xae000000, shared 0x76000000).
+ *
+ * Shapes: the Samsung 6.6 vendor tree for this SoC
+ *   (kernel_device_modules-6.6/arch/arm64/boot/dts/mediatek/mt6768.dts:2146-2225)
+ * Values: this phone's stock DTB (scratch copy stock.dts; nodes mdcldma,
+ *   ap_ccif0, md_auxadc, md_attr_node, md1_sim*_hot_plug_eint, radio_md_cfg)
+ * Interrupts: the mainline tree's default parent is sysirq (3 cells), the
+ *   same controller the stock 4.14 tree used, so the stock trigger types are
+ *   used as they are (ccif 164/165 level-low, cldma 180 level-high, modem
+ *   watchdog 75 edge-falling); sysirq inverts the low/falling ones for the
+ *   GIC, which is what Samsung's tree writes directly against the GIC.
+ *
+ * Deliberately absent:
+ *   - power-domains: genpd would switch the modem domain with the mainline
+ *     sequence when the driver binds; the CCCI code switches it itself
+ *     (ccci/src/compat/md1_pwr_seq.h)
+ *   - clocks "scp-sys-md1-main" on mddriver: only used by the vendor clock
+ *     driver path (COMMON_CLK_PG_LEGACY), not built here
+ *   - dvfsrc-vcore-supply: mainline has no dvfsrc regulator for MT6768; the
+ *     vcore hold at modem boot is skipped (NOTES.md, risk R6)
+ *   - ccci-spmsleep: only used with power-flow-config bit 1 (not set)
+ *
+ * ccci,modem_info_v2 (normally written by LK, read by ccci_util_lib at load):
+ * struct _ccci_lk_info_v2 as little-endian bytes: base 0x79ff0000 (tag block
+ * written by mdldr.ko), size 0x610, err_no 0, version 3, 12 tags, ld_flag 1,
+ * ld_md_errno 0, then 16 zero bytes like the stock property (12 cells).
+ * The bytes come from tests/ldr_test.c (DTPROP line); mdldr.ko refuses to
+ * load if they do not match what it writes.
+ */
+/dts-v1/;
+/plugin/;
+
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/clock/mediatek,mt6768-infracfg-ao.h>
+
+&{/} {
+	ccifdriver: ccifdriver@10209000 {
+		compatible = "mediatek,ccci_ccif";
+		reg = <0 0x10209000 0 0x1000>,	/* AP_CCIF0 */
+		      <0 0x1020a000 0 0x1000>;	/* MD_CCIF0 */
+		mediatek,sram-size = <512>;
+		interrupts = <GIC_SPI 164 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 165 IRQ_TYPE_LEVEL_LOW>;
+		clocks = <&infracfg_ao CLK_INFRA_CCIF_AP>,
+			 <&infracfg_ao CLK_INFRA_CCIF_MD>,
+			 <&infracfg_ao CLK_INFRA_CCIF1_AP>,
+			 <&infracfg_ao CLK_INFRA_CCIF1_MD>,
+			 <&infracfg_ao CLK_INFRA_CCIF2_AP>,
+			 <&infracfg_ao CLK_INFRA_CCIF2_MD>;
+		clock-names = "infra-ccif-ap", "infra-ccif-md",
+			      "infra-ccif1-ap", "infra-ccif1-md",
+			      "infra-ccif2-ap", "infra-ccif2-md";
+	};
+
+	cldmadriver: cldmadriver@10014000 {
+		compatible = "mediatek,ccci_cldma";
+		reg = <0 0x10014000 0 0x1000>,	/* AP_CLDMA_AO */
+		      <0 0x1021b000 0 0x1000>;	/* AP_CLDMA_PDN */
+		interrupts = <GIC_SPI 180 IRQ_TYPE_LEVEL_HIGH>;
+		mediatek,cldma-capability = <6>;
+		mediatek,md-generation = <6293>;
+		mediatek,platform = <6768>;
+		clocks = <&infracfg_ao CLK_INFRA_CLDMA_BCLK>;
+		clock-names = "infra-cldma-bclk";
+		cldma-infracfg = <&infracfg_ao>;
+	};
+
+	mddriver: mddriver {
+		compatible = "mediatek,mddriver", "mediatek,mddriver-mt6768";
+		interrupts = <GIC_SPI 75 IRQ_TYPE_EDGE_FALLING>,	/* MD WDT */
+			     <GIC_SPI 164 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 165 IRQ_TYPE_LEVEL_LOW>;
+		mediatek,mdhif-type = <3>;		/* CLDMA | CCIF */
+		mediatek,md-id = <0>;
+		mediatek,ap-plat-info = <6768>;
+		mediatek,md-generation = <6293>;
+		mediatek,offset-epon-md1 = <0x1c24>;
+		mediatek,cldma-capability = <6>;
+		mediatek,boot-status-value = <0x54430007>;
+		mediatek,power-flow-config = <0x1>;	/* srcclkena only */
+		ccci-infracfg = <&infracfg_ao>;
+		ccci-topckgen = <&topckgen>;
+		ccci,modem_info_v2 = [00 00 ff 79 00 00 00 00 10 06 00 00 00 00 00 00
+				      03 00 00 00 0c 00 00 00 01 00 00 00 00 00 00 00
+				      00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00];
+	};
+
+	md_auxadc: md-auxadc {
+		compatible = "mediatek,md_auxadc";
+		io-channels = <&auxadc 2>;
+		io-channel-names = "md-channel";
+	};
+
+	md_attr_node {
+		compatible = "mediatek,md_attr_node";
+		mediatek,md_product_name_model_id = <0x0f0f0f0f>;
+		mediatek,md_drdi_rf_set_idx = <2>;
+	};
+
+	radio_md_cfg {
+		compatible = "mediatek,radio_md_cfg";
+	};
+
+	/*
+	 * SIM hot-plug EINT settings the modem asks for over RPC; the node
+	 * names are what port_rpc.c:251-252 looks up. Values: stock
+	 * md1_sim*_hot_plug_eint. No compatible: no device binds, no pin is
+	 * configured by Linux; the modem owns the SIM pins.
+	 */
+	MD1-SIM1-HOT-PLUG-EINT {
+		interrupt-parent = <&pio>;
+		interrupts = <0 8>;
+		debounce = <0 0x2710>;
+		dedicated = <0 0>;
+		src-pin = <0 1>;
+		sockettype = <0 0>;
+	};
+
+	MD1-SIM2-HOT-PLUG-EINT {
+		interrupt-parent = <&pio>;
+		interrupts = <1 8>;
+		debounce = <1 0x2710>;
+		dedicated = <1 0>;
+		src-pin = <1 2>;
+		sockettype = <1 0>;
+	};
+
+	/*
+	 * SIM pins the modem asks for by name over RPC (port_rpc.c:170-200,
+	 * GPIO_* names). Values: stock node "gpio" (mediatek,gpio_usage_mapping).
+	 * The driver only reads the pin number (compat of_get_named_gpio returns
+	 * the cell); Linux never requests these pins.
+	 */
+	gpio-usage-mapping {
+		compatible = "mediatek,gpio_usage_mapping";
+		GPIO_SIM2_HOT_PLUG = <&pio 0x2e 0>;
+		GPIO_SIM1_HOT_PLUG = <&pio 0x2f 0>;
+		GPIO_SIM2_SIO = <&pio 0x9b 0>;
+		GPIO_SIM2_SRST = <&pio 0x9c 0>;
+		GPIO_SIM2_SCLK = <&pio 0x9d 0>;
+		GPIO_SIM1_SCLK = <&pio 0xac 0>;
+		GPIO_SIM1_SRST = <&pio 0xad 0>;
+		GPIO_SIM1_SIO = <&pio 0xae 0>;
+	};
+};

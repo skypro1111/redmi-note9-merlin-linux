@@ -1,0 +1,7 @@
+# The modem's network interfaces are configured by mobile-data.service (mobile_mux.py), not by
+# systemd-networkd: keep networkd away from their addresses and routes.
+[Match]
+Name=ccmni*
+
+[Link]
+Unmanaged=yes

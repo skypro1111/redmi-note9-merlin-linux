@@ -1,0 +1,9 @@
+[Unit]
+Description=Load the fuel gauge and touchscreen drivers 95 s after boot (boot-confirm runs at 40 s, cameras at 75 s)
+
+[Timer]
+OnBootSec=95s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

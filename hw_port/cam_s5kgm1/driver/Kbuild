@@ -1,0 +1,7 @@
+# Samsung S5KGM1, main rear camera of the Redmi Note 9 (merlin).
+obj-m += s5kgm1.o
+# CONFIG_V4L2_CCI / CONFIG_V4L2_CCI_I2C are off in the running kernel config,
+# so the header would not declare the I2C helper. The helper itself comes from
+# camera_port's v4l2-cci.ko (already on the phone, ov2680 uses it): load that
+# module first. In a kernel with CONFIG_V4L2_CCI_I2C=y drop this line.
+ccflags-y += -DCONFIG_V4L2_CCI=1 -DCONFIG_V4L2_CCI_I2C=1

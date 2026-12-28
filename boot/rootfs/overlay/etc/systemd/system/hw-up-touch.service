@@ -1,0 +1,6 @@
+[Unit]
+Description=Load the touchscreen driver once the screen is on (after the boot has been confirmed)
+
+[Service]
+Type=oneshot
+ExecStart=-/usr/local/sbin/hw-up touch

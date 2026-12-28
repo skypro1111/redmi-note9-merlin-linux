@@ -1,0 +1,32 @@
+# 81-merlin-sensors.rules - Redmi Note 9 (merlin) under mainline Linux, for iio-sensor-proxy 3.7.
+# Install as /etc/udev/rules.d/81-merlin-sensors.rules (it has to sort after
+# /usr/lib/udev/rules.d/80-iio-sensor-proxy.rules, which sets IIO_SENSOR_PROXY_TYPE), then:
+#   udevadm control --reload && udevadm trigger --subsystem-match=iio --action=change
+#   systemctl restart iio-sensor-proxy          (the daemon reads both values when it opens the device)
+# Source and reasons: hw_port/sensors/phosh/NOTES.md.
+
+ACTION=="remove", GOTO="merlin_sensors_end"
+SUBSYSTEM!="iio", GOTO="merlin_sensors_end"
+KERNEL!="iio:device*", GOTO="merlin_sensors_end"
+
+# Accelerometer half of the ICM-40607 (IIO name "icm40607-accel"; "icm42605-accel" with the
+# unmodified driver). The gyroscope device ("...-gyro") is not touched.
+#
+# 1. Mount matrix in the daemon's convention: after the matrix, upright = Y is -g, left edge
+#    up = X is +g, screen up = Z is +g (iio-sensor-proxy src/orientation.c). The udev property is
+#    read before the sysfs mount_matrix of the device tree (src/accel-mount-matrix.c:43-53).
+#    Chip mounting from the stock sensor-hub firmware (direction 3) and the phone's Z reading:
+#    X' = +chipY, Y' = -chipX, Z' = +chipZ.
+ATTR{name}=="icm4*-accel", ENV{ACCEL_MOUNT_MATRIX}="0, 1, 0; -1, 0, 0; 0, 0, 1"
+
+# 2. Polling only. Without this line the daemon first tries the buffer (chip FIFO and interrupt),
+#    a path of the driver that was never run on this chip; polling in_accel_*_raw is the path
+#    that was tested on the phone, and three register reads every 0.7 s are also the lighter load.
+#    "=" replaces the value "iio-poll-accel iio-buffer-accel" that rule 80 has built.
+ATTR{name}=="icm4*-accel", ENV{IIO_SENSOR_PROXY_TYPE}="iio-poll-accel"
+
+# 3. Light sensor: nothing needed. Only if `rotation_test.sh check` warns about the polling period
+#    (integration time under 20 ms), see NOTES.md 3 before enabling a line like this one:
+#ATTR{name}=="stk3337", ATTR{in_illuminance_integration_time}="0.094720"
+
+LABEL="merlin_sensors_end"

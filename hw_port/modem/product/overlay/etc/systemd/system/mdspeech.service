@@ -1,0 +1,22 @@
+# Call audio: answers the modem's speech channel /dev/ccci_aud as the stock audio HAL does and,
+# during a call, routes PCM 2 <-> codec and sends SPH_ON/OFF (mdspeech.py calls). Follows the
+# calls through mobile_mux's /run/mdmux-voice.sock. Settings: /etc/default/mdspeech.
+[Unit]
+Description=Modem speech channel and call audio route (mdspeech)
+# Requisite: never starts the modem itself; PartOf: stops with it; started by modem.service (WantedBy)
+Requisite=modem.service
+PartOf=modem.service
+After=modem.service mobile-data.service sound.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/default/mdspeech
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/local/sbin/mdspeech-up
+KillSignal=SIGTERM
+TimeoutStopSec=20
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=modem.service

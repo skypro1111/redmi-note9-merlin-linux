@@ -1,0 +1,117 @@
+ASoC: mediatek: mt6768: route the connsys I2S (FM radio) to the UL2/UL3 capture paths
+
+Not applied by the gps_fm agent: the sound driver is built into the kernel
+(CONFIG_SND_SOC_MT6768=y, CONFIG_SND_SOC_MT6768_MT6358=y), so this needs a kernel rebuild
+by the orchestrator. Apply in /src/linux with:  git apply <this file>
+
+The FM receiver in the MT6631 sends its audio as I2S inside the SoC, from the connsys block
+to the audio front end, where an asynchronous sample-rate converter takes it in. The DAI for
+that input ("CONNSYS_I2S", stream "Connsys I2S", with the ASRC setup) is already in
+mt6768-dai-i2s.c and matches the vendor 4.14 driver, but nothing connects it:
+
+  1. no mixer switch sends interconnect inputs I_CONNSYS_I2S_CH1/CH2 (34/35) to a capture
+     memory interface. The vendor driver has them on UL2 (AFE_CONN5_1/AFE_CONN6_1) and UL3
+     (AFE_CONN32_1/AFE_CONN33_1): vendor sound/soc/mediatek/mt6768/mt6768-afe-pcm.c lines
+     1314, 1333, 1338, 1347 and the routes at 1483-1489;
+  2. the machine driver has no back-end dai-link for the DAI. Vendor
+     sound/soc/mediatek/mt6768/mt6768-mt6358.c:677-684 has "CONNSYS_I2S" with a dummy codec.
+
+This patch adds both, nothing else. After it:
+  amixer -c 0 cset name='UL2_CH1 CONNSYS_I2S_CH1 Switch' 1
+  amixer -c 0 cset name='UL2_CH2 CONNSYS_I2S_CH2 Switch' 1
+  arecord -D hw:0,<Capture_2 device> -f S16_LE -c 2 -r 48000 fm.wav
+(the DAI accepts 44100 and 48000 Hz; the ASRC follows the chip's own I2S clock.)
+
+Still missing compared with stock (not needed for capture, only for playing FM straight to
+the speaker or headphones without a user-space loop): the hardware gain block
+(vendor mt6768-dai-hw-gain.c, AFE_CONN13_1/AFE_CONN14_1) and the "Hostless FM" front end
+(vendor mt6768-dai-hostless.c:63-79). Until then: arecord | aplay.
+
+Checked: applies to /src/linux (git apply --check), and the patched directory compiles
+without warnings as an out-of-tree copy against /src/out/linux-srv. Not run on the phone.
+
+--- a/sound/soc/mediatek/mt6768/mt6768-afe-pcm.c
++++ b/sound/soc/mediatek/mt6768/mt6768-afe-pcm.c
+@@ -313,6 +313,8 @@
+ 				    I_I2S0_CH1, 1, 0),
+ 	SOC_DAPM_SINGLE_AUTODISABLE("I2S2_CH1 Switch", AFE_CONN5,
+ 				    I_I2S2_CH1, 1, 0),
++	SOC_DAPM_SINGLE_AUTODISABLE("CONNSYS_I2S_CH1 Switch", AFE_CONN5_1,
++				    I_CONNSYS_I2S_CH1, 1, 0),
+ };
+ 
+ static const struct snd_kcontrol_new memif_ul2_ch2_mix[] = {
+@@ -328,6 +330,8 @@
+ 				    I_I2S0_CH2, 1, 0),
+ 	SOC_DAPM_SINGLE_AUTODISABLE("I2S2_CH2 Switch", AFE_CONN6,
+ 				    I_I2S2_CH2, 1, 0),
++	SOC_DAPM_SINGLE_AUTODISABLE("CONNSYS_I2S_CH2 Switch", AFE_CONN6_1,
++				    I_CONNSYS_I2S_CH2, 1, 0),
+ };
+ 
+ static const struct snd_kcontrol_new memif_ul3_ch1_mix[] = {
+@@ -335,6 +339,8 @@
+ 				    I_ADDA_UL_CH1, 1, 0),
+ 	SOC_DAPM_SINGLE_AUTODISABLE("I2S2_CH1 Switch", AFE_CONN32,
+ 				    I_I2S2_CH1, 1, 0),
++	SOC_DAPM_SINGLE_AUTODISABLE("CONNSYS_I2S_CH1 Switch", AFE_CONN32_1,
++				    I_CONNSYS_I2S_CH1, 1, 0),
+ };
+ 
+ static const struct snd_kcontrol_new memif_ul3_ch2_mix[] = {
+@@ -342,6 +348,8 @@
+ 				    I_ADDA_UL_CH2, 1, 0),
+ 	SOC_DAPM_SINGLE_AUTODISABLE("I2S2_CH2 Switch", AFE_CONN33,
+ 				    I_I2S2_CH2, 1, 0),
++	SOC_DAPM_SINGLE_AUTODISABLE("CONNSYS_I2S_CH2 Switch", AFE_CONN33_1,
++				    I_CONNSYS_I2S_CH2, 1, 0),
+ };
+ 
+ static const struct snd_kcontrol_new memif_ul4_ch1_mix[] = {
+@@ -407,6 +415,8 @@
+ 	{"UL2_CH2", "I2S0_CH2 Switch", "I2S0"},
+ 	{"UL2_CH1", "I2S2_CH1 Switch", "I2S2"},
+ 	{"UL2_CH2", "I2S2_CH2 Switch", "I2S2"},
++	{"UL2_CH1", "CONNSYS_I2S_CH1 Switch", "Connsys I2S"},
++	{"UL2_CH2", "CONNSYS_I2S_CH2 Switch", "Connsys I2S"},
+ 
+ 	{"UL3", NULL, "UL3_CH1"},
+ 	{"UL3", NULL, "UL3_CH2"},
+@@ -414,6 +424,8 @@
+ 	{"UL3_CH2", "ADDA_UL_CH2 Switch", "ADDA Capture"},
+ 	{"UL3_CH1", "I2S2_CH1 Switch", "I2S2"},
+ 	{"UL3_CH2", "I2S2_CH2 Switch", "I2S2"},
++	{"UL3_CH1", "CONNSYS_I2S_CH1 Switch", "Connsys I2S"},
++	{"UL3_CH2", "CONNSYS_I2S_CH2 Switch", "Connsys I2S"},
+ 
+ 	{"UL4", NULL, "UL4_CH1"},
+ 	{"UL4", NULL, "UL4_CH2"},
+--- a/sound/soc/mediatek/mt6768/mt6768-mt6358.c
++++ b/sound/soc/mediatek/mt6768/mt6768-mt6358.c
+@@ -149,6 +149,11 @@
+ 	DAILINK_COMP_ARRAY(COMP_CODEC(NULL, "cs35l41-pcm")),
+ 	DAILINK_COMP_ARRAY(COMP_EMPTY()));
+ 
++SND_SOC_DAILINK_DEFS(connsys_i2s,
++	DAILINK_COMP_ARRAY(COMP_CPU("CONNSYS_I2S")),
++	DAILINK_COMP_ARRAY(COMP_DUMMY()),
++	DAILINK_COMP_ARRAY(COMP_EMPTY()));
++
+ SND_SOC_DAILINK_DEFS(pcm2,
+ 	DAILINK_COMP_ARRAY(COMP_CPU("PCM 2")),
+ 	DAILINK_COMP_ARRAY(COMP_DUMMY()),
+@@ -277,6 +282,14 @@
+ 		SND_SOC_DAILINK_REG(i2s3),
+ 	},
+ 	{
++		/* FM radio: I2S from the connsys block, through the AFE ASRC */
++		.name = "CONNSYS_I2S",
++		.no_pcm = 1,
++		.capture_only = 1,
++		.ignore_suspend = 1,
++		SND_SOC_DAILINK_REG(connsys_i2s),
++	},
++	{
+ 		.name = "PCM 2",
+ 		.no_pcm = 1,
+ 		.ignore_suspend = 1,

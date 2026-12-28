@@ -1,0 +1,9 @@
+[Unit]
+Description=Load the fuel gauge driver (after the boot has been confirmed); the motion sensor also loads here if hw-up-imu did not
+After=camera.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=-/usr/local/sbin/hw-up gauge
+ExecStart=-/usr/local/sbin/hw-up imu

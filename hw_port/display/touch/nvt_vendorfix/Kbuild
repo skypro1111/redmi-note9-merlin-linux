@@ -1,0 +1,5 @@
+# Out-of-tree build of the "vendorfix" variant of the Novatek SPI touch driver.
+# It uses nvt_ts_probe / nvt_ts_pm_ops from the unchanged novatek-nvt-ts-core.ko
+# (../nvt_intree); scripts/build.sh passes that directory's Module.symvers.
+ccflags-y := -DDEBUG
+obj-m += nvt-ts-spi-vendorfix.o

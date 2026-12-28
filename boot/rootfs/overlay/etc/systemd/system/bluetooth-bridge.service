@@ -1,0 +1,19 @@
+[Unit]
+Description=Bluetooth: bridge the MediaTek /dev/stpbt device to a normal hci0
+# Needs the WiFi/WMT stack up (connsys.service): opening /dev/stpbt switches Bluetooth on.
+After=connsys.service
+Requires=connsys.service
+Before=bluetooth.service
+# give up after 3 failed starts in 5 minutes: a retry loop on a broken chip state must not
+# keep poking the driver that WiFi depends on
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+ExecStartPre=/sbin/modprobe bt_drv
+ExecStart=/usr/local/bin/stpbt_bridge
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

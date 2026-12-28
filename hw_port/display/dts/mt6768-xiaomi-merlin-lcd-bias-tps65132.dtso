@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+/*
+ * Xiaomi Redmi Note 9 (merlin): OPTIONAL overlay, describe the LCD bias chip.
+ *
+ * NOT TESTED ON HARDWARE. Compiles with dtc and applies with fdtoverlay on the
+ * device tree the phone boots (scripts/build_dtbo.sh). Use it only if the
+ * live check "bias chip registers" in ../NOTES.md shows that the chip does not
+ * hold 0x0f in registers 0x00 and 0x01 after a cold boot.
+ *
+ * What the stock system has: a chip at i2c0 0x3e, compatible
+ * "mediatek,lcd_bias" (stock_running.dtb, i2c@11007000/lcd_bias@3e). The stock
+ * kernel writes 0x00 = 0x0f, 0x01 = 0x0f at every boot and stores them with
+ * 0xff = 0x80 (drivers/misc/mediatek/lcm/ocp2131_bias.c:98-100). That is the
+ * register set of a TI TPS65132 (VPOS, VNEG = 4.0 V + 0.1 V * code, so 0x0f =
+ * 5.5 V; 0xff bit 7 = store to EEPROM), and 0x3e is the TPS65132 address.
+ * That the chip is TPS65132 compatible is inferred from these three facts,
+ * not read from a marking.
+ *
+ * What the mainline tree has: two regulator-fixed nodes that only raise the
+ * enable pins (ENP = GPIO169, ENN = GPIO165) and no I2C access to the chip, so
+ * the output voltage is whatever the chip starts with.
+ *
+ * This overlay replaces the two fixed regulators with the tps65132 driver
+ * (CONFIG_REGULATOR_TPS65132=y is already in the server kernel). The driver
+ * writes the voltage registers (not the EEPROM) when the regulators are
+ * registered, because min = max = 5.5 V.
+ * The I2C driver of this kernel reports no NACK and the tps65132 driver reads
+ * no chip ID, so "it probed" proves nothing: check with
+ *   i2cget -f -y 0 0x3e 0x00 ; i2cget -f -y 0 0x3e 0x01     -> 0x0f 0x0f
+ */
+
+/dts-v1/;
+/plugin/;
+
+#include <dt-bindings/gpio/gpio.h>
+
+&reg_lcd_bias_enp {
+	status = "disabled";
+};
+
+&reg_lcd_bias_enn {
+	status = "disabled";
+};
+
+/*
+ * The tps65132 driver takes its enable GPIOs "as is" and then only sets the
+ * value (drivers/regulator/tps65132-regulator.c:139-141 and :61-66): on a pin
+ * that is still an input nothing would be driven. Make both pins outputs,
+ * low, when the regulator device is bound.
+ */
+&panel_enp_pins {
+	pins-en {
+		output-low;
+	};
+};
+
+&panel_enn_pins {
+	pins-en {
+		output-low;
+	};
+};
+
+&i2c0 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	lcd_bias: regulator@3e {
+		compatible = "ti,tps65132";
+		reg = <0x3e>;
+		vin-supply = <&reg_vsys>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&panel_enp_pins>, <&panel_enn_pins>;
+
+		lcd_bias_outp: outp {
+			regulator-name = "lcd_bias_outp";
+			/* ocp2131_bias.c:98: reg 0x00 = 0x0f -> 5.5 V */
+			regulator-min-microvolt = <5500000>;
+			regulator-max-microvolt = <5500000>;
+			/* nt36672A_fhdp_dsi_vdo_tianma.c:51 ENP = gpio169 */
+			enable-gpios = <&pio 169 GPIO_ACTIVE_HIGH>;
+		};
+
+		lcd_bias_outn: outn {
+			regulator-name = "lcd_bias_outn";
+			/* ocp2131_bias.c:99: reg 0x01 = 0x0f -> 5.5 V */
+			regulator-min-microvolt = <5500000>;
+			regulator-max-microvolt = <5500000>;
+			/* nt36672A_fhdp_dsi_vdo_tianma.c:52 ENN = gpio165 */
+			enable-gpios = <&pio 165 GPIO_ACTIVE_HIGH>;
+		};
+	};
+};
+
+/*
+ * The booted device tree has no "panel" symbol (the label lives in the
+ * nt36672a overlay and is not carried into __symbols__), so the panel is
+ * addressed by path.
+ */
+&{/soc/dsi@14014000/panel@0} {
+	vddpos-supply = <&lcd_bias_outp>;
+	vddneg-supply = <&lcd_bias_outn>;
+};

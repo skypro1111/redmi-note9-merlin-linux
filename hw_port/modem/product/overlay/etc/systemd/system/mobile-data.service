@@ -1,0 +1,19 @@
+[Unit]
+Description=Mobile data over the modem (CMUX, NetAgent, ccmni0)
+BindsTo=modem.service
+After=modem.service systemd-resolved.service network.target
+StartLimitIntervalSec=1h
+StartLimitBurst=6
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/default/mobile-data
+Environment=MD_LOGDIR=/var/log/modem PYTHONUNBUFFERED=1
+ExecStart=/usr/local/sbin/mobile-data-up
+KillSignal=SIGTERM
+TimeoutStopSec=60
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=modem.service

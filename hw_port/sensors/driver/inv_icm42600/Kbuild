@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Out-of-tree build of the unmodified mainline InvenSense ICM-426xx IIO driver (SPI only) and of
+# its timestamp helper, for a kernel built without CONFIG_INV_ICM42600_SPI and
+# CONFIG_IIO_INV_SENSORS_TIMESTAMP. Sources: drivers/iio/imu/inv_icm42600/ and
+# drivers/iio/common/inv_sensors/inv_sensors_timestamp.c of the running kernel's tree
+# (checksums in SHA256SUMS.mainline). Load order: inv_sensors_timestamp, inv-icm42600,
+# inv-icm42600-spi.
+obj-m += inv_sensors_timestamp.o
+
+obj-m += inv-icm42600.o
+inv-icm42600-y := inv_icm42600_core.o inv_icm42600_gyro.o inv_icm42600_accel.o \
+		  inv_icm42600_temp.o inv_icm42600_buffer.o
+
+obj-m += inv-icm42600-spi.o
+inv-icm42600-spi-y := inv_icm42600_spi.o

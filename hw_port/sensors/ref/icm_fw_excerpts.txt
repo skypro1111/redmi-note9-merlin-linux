@@ -1,0 +1,153 @@
+# Excerpts of the stock firmware's icm4x6xx driver (scp1.img, part tinysys-scp-CM4_A, overlay linked at file offset - 0x4cf16).
+# Made with: python3 -I ref/scpfw_tools/dis2.py <firmware part> -0x4cf16 <from> <to>   (capstone, Thumb). Column 1: run address (firmware offset).
+
+## 1. WHO_AM_I read (register 0xf5 = 0x75 | read bit), then the switch on value - 0x38
+ 461ea(f 93100): movs     r3, #0xf5
+ 461ec(f 93102): strb.w   r3, [sp, #0x10]
+ 461f0(f 93106): add      r1, sp, #0x14
+ 461f2(f 93108): movs     r3, #2
+ 461f4(f 9310a): ldr.w    r0, [r4, #0x990]
+ 461f8(f 9310e): add      r2, sp, #0x10
+ 461fa(f 93110): bl       #0x436c
+ 461fe(f 93114): ldr      r3, [r5]
+ 46200(f 93116): lsls     r1, r3, #0x1c
+ 46202(f 93118): mov      r7, r0
+ 46204(f 9311a): bpl      #0x4621a
+ 46206(f 9311c): and      r3, r3, #7
+ 4620a(f 93120): cmp      r3, #2
+ 4620c(f 93122): bls      #0x4621a
+ 4620e(f 93124): ldr      r0, [pc, #0xfc] ; =0x4982e 'ICM4X6XX_WHOAMI-1: %02x, ret: %d\n'
+ 46210(f 93126): ldrb.w   r1, [sp, #0x15]
+ 46214(f 9312a): mov      r2, r7
+ 46216(f 9312c): bl       #0x15e70
+ 4621a(f 93130): subs     r6, #1
+ 4621c(f 93132): bne      #0x461f0
+ 4621e(f 93134): ldrb.w   r1, [sp, #0x15]
+ 46222(f 93138): sub.w    r2, r1, #0x38
+ 46226(f 9313c): movw     r3, #0x11f0
+ 4622a(f 93140): cmp      r2, #0xf
+ 4622c(f 93142): bhi      #0x462b0
+ 4622e(f 93144): tbb      [pc, r2]
+
+## 2. Init: bl 0x44e9c(reg, value, 2) is the register write
+ 470da(f 93ff0): movs     r0, #0x7c
+ 470dc(f 93ff2): movs     r1, #0x53
+ 470de(f 93ff4): movs     r2, #2
+ 470e0(f 93ff6): bl       #0x44e9c
+ 470e4(f 93ffa): movs     r0, #0x7a
+ 470e6(f 93ffc): movs     r1, #3
+ 470e8(f 93ffe): movs     r2, #2
+ 470ea(f 94000): bl       #0x44e9c
+ 470ee(f 94004): movs     r0, #0x76
+ 470f0(f 94006): movs     r1, #0
+ 470f2(f 94008): movs     r2, #2
+ 470f4(f 9400a): bl       #0x44e9c
+ 470f8(f 9400e): movs     r0, #0x14
+ 470fa(f 94010): movs     r1, #0xb
+ 470fc(f 94012): movs     r2, #2
+ 470fe(f 94014): bl       #0x44e9c
+ 47102(f 94018): ldr      r4, [pc, #0x98] ; =0x47ff0 
+ 47104(f 9401a): movw     r2, #0x11e7
+ 47108(f 9401e): movs     r1, #0xa
+ 4710a(f 94020): strb     r1, [r4, r2]
+ 4710c(f 94022): movs     r0, #0x4f
+ 4710e(f 94024): movs     r2, #2
+ 47110(f 94026): bl       #0x44e9c
+ 47114(f 9402a): movw     r2, #0x11e6
+ 47118(f 9402e): movs     r1, #0x2a
+ 4711a(f 94030): strb     r1, [r4, r2]
+ 4711c(f 94032): movs     r0, #0x50
+ 4711e(f 94034): movs     r2, #2
+ 47120(f 94036): bl       #0x44e9c
+ 47124(f 9403a): movs     r0, #0x52
+ 47126(f 9403c): movs     r1, #1
+ 47128(f 9403e): movs     r2, #2
+ 4712a(f 94040): bl       #0x44e9c
+ 4712e(f 94044): movs     r0, #0x51
+ 47130(f 94046): movs     r1, #0x1a
+ 47132(f 94048): movs     r2, #2
+ 47134(f 9404a): bl       #0x44e9c
+ 47138(f 9404e): movs     r0, #0x4c
+ 4713a(f 94050): movs     r1, #0x83
+ 4713c(f 94052): movs     r2, #2
+ 4713e(f 94054): bl       #0x44e9c
+ 47142(f 94058): movs     r0, #0x5f
+ 47144(f 9405a): movs     r1, #0x2f
+ 47146(f 9405c): movs     r2, #2
+ 47148(f 9405e): bl       #0x44e9c
+ 4714c(f 94062): movs     r0, #0x60
+ 4714e(f 94064): movs     r1, #0x10
+ 47150(f 94066): movs     r2, #2
+ 47152(f 94068): bl       #0x44e9c
+ 47156(f 9406c): movw     r5, #0x11e2
+ 4715a(f 94070): movs     r0, #0x61
+ 4715c(f 94072): movs     r1, #0
+ 4715e(f 94074): movs     r2, #2
+ 47160(f 94076): bl       #0x44e9c
+ 47164(f 9407a): movs     r0, #0x16
+ 47166(f 9407c): movs     r1, #0
+ 47168(f 9407e): movs     r2, #2
+ 4716a(f 94080): bl       #0x44e9c
+ 4716e(f 94084): ldrb     r3, [r4, r5]
+ 47170(f 94086): movs     r0, #0x65
+ 47172(f 94088): orr      r1, r3, #6
+ 47176(f 9408c): movs     r2, #2
+ 47178(f 9408e): strb     r1, [r4, r5]
+ 4717a(f 94090): bl       #0x44e9c
+ 4717e(f 94094): movs     r0, #0x64
+ 47180(f 94096): movs     r1, #0
+ 47182(f 94098): movs     r2, #2
+ 47184(f 9409a): bl       #0x44e9c
+
+## 3. Axis remap: cvt.sign at task+0x794..0x796, cvt.map at task+0x798..0x79a; remap[map[i]] = sign[i] * raw[i]
+ 45b4a(f 92a60): ldrb     r3, [r5]
+ 45b4c(f 92a62): ldrb.w   ip, [r5, #1]
+ 45b50(f 92a66): ldrb     r0, [r5, #3]
+ 45b52(f 92a68): ldrb     r1, [r5, #5]
+ 45b54(f 92a6a): ldr      r6, [pc, #0x2bc] ; =0x47ff0 
+ 45b56(f 92a6c): orr.w    ip, r3, ip, lsl #8
+ 45b5a(f 92a70): ldr      r3, [sp, #0x1c]
+ 45b5c(f 92a72): ldrb.w   r2, [r6, #0x798]
+ 45b60(f 92a76): add      r3, ip
+ 45b62(f 92a78): uxth.w   ip, r3
+ 45b66(f 92a7c): ldrb     r3, [r5, #2]
+ 45b68(f 92a7e): orr.w    r0, r3, r0, lsl #8
+ 45b6c(f 92a82): ldr      r3, [sp, #0x20]
+ 45b6e(f 92a84): add      r3, r0
+ 45b70(f 92a86): uxth     r0, r3
+ 45b72(f 92a88): ldrb     r3, [r5, #4]
+ 45b74(f 92a8a): orr.w    r1, r3, r1, lsl #8
+ 45b78(f 92a8e): ldr      r3, [sp, #0x24]
+ 45b7a(f 92a90): add      r3, r1
+ 45b7c(f 92a92): uxth     r1, r3
+ 45b7e(f 92a94): add      r3, sp, #0x40
+ 45b80(f 92a96): add.w    r2, r3, r2, lsl #2
+ 45b84(f 92a9a): ldrsb.w  r3, [r6, #0x794]
+ 45b88(f 92a9e): smulbb   r3, r3, ip
+ 45b8c(f 92aa2): str      r3, [r2, #-0x30]
+ 45b90(f 92aa6): ldrb.w   r2, [r6, #0x799]
+ 45b94(f 92aaa): add      r3, sp, #0x40
+ 45b96(f 92aac): add.w    r2, r3, r2, lsl #2
+ 45b9a(f 92ab0): ldrsb.w  r3, [r6, #0x795]
+ 45b9e(f 92ab4): smulbb   r3, r3, r0
+ 45ba2(f 92ab8): str      r3, [r2, #-0x30]
+ 45ba6(f 92abc): ldrb.w   r2, [r6, #0x79a]
+ 45baa(f 92ac0): add      r3, sp, #0x40
+ 45bac(f 92ac2): add.w    r2, r3, r2, lsl #2
+ 45bb0(f 92ac6): ldrsb.w  r3, [r6, #0x796]
+ 45bb4(f 92aca): cmp      r4, #1
+ 45bb6(f 92acc): smulbb   r3, r3, r1
+ 45bba(f 92ad0): str      r3, [r2, #-0x30]
+
+## 4. Init: bus number and eint from the table entry, direction lookup (0x1ffa0), SPI speed 5 MHz
+ 460b0(f 92fc6): ldr      r0, [pc, #0x23c] ; =0x497b4 'acc spi_num: %d,eint %d\n'
+ 460b2(f 92fc8): ldr      r1, [r7, #4]
+ 460b4(f 92fca): ldr      r2, [r7, #0x10]
+ 460b6(f 92fcc): bl       #0x15e70
+ 460ba(f 92fd0): ldr      r6, [pc, #0x220] ; =0x47ff0 
+ 460bc(f 92fd2): ldr.w    r3, [r4, #0x790]
+ 460c0(f 92fd6): addw     r1, r6, #0x794
+ 460c4(f 92fda): ldr      r0, [r3, #8]
+ 460c6(f 92fdc): bl       #0x1ffa0
+ 461bc(f 930d2): ldr      r3, [pc, #0x144] ; =0x4c4b40 
+ 461be(f 930d4): str.w    r3, [r4, #0x7a8]

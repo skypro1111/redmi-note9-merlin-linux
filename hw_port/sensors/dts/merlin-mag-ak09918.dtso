@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Redmi Note 9 (merlin): mount matrix of the AK09918 magnetometer as the stock sensor hub
+ * firmware has it.
+ *
+ * Overlay for mt6768-xiaomi-merlin-*.dtb, node /soc/i2c@11008000/magnetometer@c. The base tree
+ * says diag(-1, 1, -1) (MediaTek "direction 4"); the stock firmware table says direction 2 for
+ * "akm09918" = sign {-1,-1,1}, map {0,1,2}: X = -chipX, Y = -chipY, Z = +chipZ (NOTES.md 3.3).
+ * The kernel only exports the matrix; user space applies it. Not proven on the phone: the test
+ * in tools/mag_cal.py (step "flat") tells which of the two is right by the sign of Z.
+ *
+ * The compatible stays: "asahi-kasei,ak09918" is known to the driver. The wrong scale is a driver
+ * bug (patches/0001-*.patch), a device tree property cannot fix it.
+ */
+/dts-v1/;
+/plugin/;
+
+&i2c1 {
+	magnetometer@c {
+		mount-matrix = "-1", "0", "0",
+			       "0", "-1", "0",
+			       "0", "0", "1";
+	};
+};

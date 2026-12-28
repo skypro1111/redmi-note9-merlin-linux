@@ -1,0 +1,42 @@
+#!/bin/sh
+# kvm-guest-test: boot a guest under KVM to a shell prompt and show that it runs under
+# the hypervisor. Needs qemu-system-arm and busybox-static, and a kernel image (the
+# host's own Image.gz works: it has virtio-mmio and the virtio console built in, but no
+# PL011 and no PCI, so the console is hvc0 and nothing is printed before virtio is up;
+# log_buf_len is raised because CONFIG_DEBUG_DRIVER fills the default 128 KiB buffer).
+# usage: kvm-guest-test /path/to/Image.gz [cpu list, default 0-5 = the Cortex-A55 cluster]
+# Everything is made in a temporary directory and removed at the end.
+K=${1:?kernel image}; CPUS=${2:-0-5}
+T=$(mktemp -d /tmp/kvmtest.XXXXXX) || exit 1
+trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/root/bin" "$T/root/proc" "$T/root/sys" "$T/root/dev"
+cp /usr/bin/busybox "$T/root/bin/busybox"
+for a in sh mount dmesg grep cat uname poweroff sleep echo nproc free; do ln -s busybox "$T/root/bin/$a"; done
+cat > "$T/root/init" <<'INIT'
+#!/bin/sh
+mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev 2>/dev/null
+echo "=== guest init: $(uname -r) on $(cat /proc/device-tree/model 2>/dev/null), $(nproc) cpus"
+exec sh -i </dev/hvc0 >/dev/hvc0 2>&1
+INIT
+chmod +x "$T/root/init"
+(cd "$T/root" && find . | busybox cpio -o -H newc 2>/dev/null | gzip -1) > "$T/initrd.gz"
+[ "$(stat -c %s "$T/initrd.gz")" -gt 100000 ] || { echo "initramfs was not built" >&2; exit 1; }
+# commands typed at the guest's prompt, then power off
+(
+	sleep "${BOOT_WAIT:-12}"
+	echo 'dmesg | grep -E "Booting Linux|Machine model|psci:|smccc|SMCCC|kvm \\[|HYP|Hypervisor|arch_timer|GICv3: [0-9]|hvc0. enabled|Run /init"'
+	sleep 1
+	echo 'cat /sys/devices/system/cpu/cpu0/regs/identification/midr_el1; cat /proc/cmdline; free -m | grep Mem'
+	sleep 1
+	echo 'poweroff -f'
+	sleep 3
+) | timeout 60 taskset -c "$CPUS" qemu-system-aarch64 \
+	-accel kvm -cpu host -M virt,gic-version=host -smp 2 -m 512 \
+	-kernel "$K" -initrd "$T/initrd.gz" \
+	-append "console=hvc0 rdinit=/init loglevel=4 panic=-1 log_buf_len=4M" \
+	-nodefaults -display none -monitor none -serial none -no-reboot \
+	-chardev stdio,id=con,signal=off -device virtio-serial-device -device virtconsole,chardev=con &
+Q=$!
+sleep 5
+echo "--- host, while the guest runs: $(ls /sys/kernel/debug/kvm/ | grep -E '^[0-9]+-[0-9]+$' | tr '\n' ' ') exits=$(cat /sys/kernel/debug/kvm/exits 2>/dev/null) of them mmio=$(cat /sys/kernel/debug/kvm/mmio_exit_kernel 2>/dev/null)+$(cat /sys/kernel/debug/kvm/mmio_exit_user 2>/dev/null) wfi=$(cat /sys/kernel/debug/kvm/wfi_exit_stat 2>/dev/null)"
+wait $Q; echo "--- qemu exit status $?"

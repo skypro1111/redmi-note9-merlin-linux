@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Stage D (optional DT variant, built by build_dtb.sh as …-mdccci-mdrails.dtb): keep Linux's regulator core away
+ * from the modem-owned MT6358 rails, the way stock 4.14 did.
+ *
+ * Stock 4.14 never switched these rails from the AP side:
+ *  - its regulator ops refuse a disable while use_count == 0
+ *    (pmic/mt6358/v1/regulator_codegen.c, 42 copies of
+ *    "should not be disable"), so the 30 s late cleanup never acted;
+ *  - VSIM1/VSIM2 are switched off once at boot (stock DT
+ *    regulator-default-on = <1> -> upmu_regulator.c:190-196 en_cb(0)) and
+ *    afterwards belong to the modem (SW op mode only, init.c:184-185);
+ *  - VPA has no LP/op block (lpapi.c pmic_buck_vpa_lp passes address 0):
+ *    only the modem switches it;
+ *  - VFE28/VRF18/VRF12 are gated by PMIC SRCLKEN1 (HW1 op, ON/OFF mode,
+ *    init.c:162-163,179), i.e. by the modem's clock request.
+ *
+ * status = "disabled" on the child node makes the mainline core register
+ * the regulator with empty constraints (of_regulator.c:502 skips unavailable
+ * children; core.c:6208/6243), so valid_ops_mask = 0: no consumer can switch
+ * it, late cleanup returns at core.c:6966, and no voltage is applied at
+ * registration. Names in regulator_summary become the desc names
+ * (VSIM1, VPA, ...): stageb.sh's rail grep must follow.
+ *
+ * vxo22: mainline rewrites its calibration at every boot
+ * ("vxo22: Bringing 2240000uV into 2200000-2200000uV", all 25 logs in
+ * mainline_boot/logs). VXO22 supplies the 26 MHz DCXO that also clocks the
+ * RF transceiver (XO_CEL). A 2.20-2.30 V range keeps whatever the preloader
+ * trimmed (2.24 V on this phone) and still lets the node stay always-on.
+ */
+/dts-v1/;
+/plugin/;
+
+&mt6358_vsim1_reg {
+	status = "disabled";
+};
+
+&mt6358_vsim2_reg {
+	status = "disabled";
+};
+
+&mt6358_vpa_reg {
+	status = "disabled";
+};
+
+&mt6358_vrf12_reg {
+	status = "disabled";
+};
+
+&mt6358_vrf18_reg {
+	status = "disabled";
+};
+
+&mt6358_vfe28_reg {
+	status = "disabled";
+};
+
+&mt6358_vxo22_reg {
+	regulator-max-microvolt = <2300000>;
+};

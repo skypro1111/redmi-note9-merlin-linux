@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+/*
+ * Xiaomi Redmi Note 9 NFC variant (merlinnfc): NFC controller overlay for the
+ * mt6768-mainline tree.
+ *
+ * NOT TESTED ON HARDWARE. Compiles with dtc and applies with fdtoverlay on the
+ * device tree the phone boots. Every value is traced in ../NOTES.md, part A.
+ *
+ * Chip: NXP, NCI over I2C at 0x28 on i2c3. The stock firmware ships SN100U
+ * files and the vendor driver logs as "NFCC_SN100T"; the type is not read
+ * from the chip yet (test/nfc_test.sh step 1 prints it).
+ *
+ * Driver: mainline nxp-nci_i2c, already built into the running kernel
+ * (CONFIG_NFC_NXP_NCI_I2C=y). No supply is described: neither the stock
+ * device tree nor the vendor driver switches one, so the rails are taken to
+ * be always on (assumed).
+ */
+
+/dts-v1/;
+/plugin/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/pinctrl/mediatek,mt6768-pinfunc.h>
+
+&pio {
+	/* stock i2c3: scl-gpio-id = 50, sda-gpio-id = 51 */
+	i2c3_pins: i2c3-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO50__FUNC_SCL3>,
+				 <PINMUX_GPIO51__FUNC_SDA3>;
+			bias-pull-up;
+			input-enable;
+		};
+	};
+
+	nfc_pins: nfc-pins {
+		/* merlin.dws gpio9 GPIO_NFC_EINT_PIN: input, pull-down */
+		pins-irq {
+			pinmux = <PINMUX_GPIO9__FUNC_GPIO9>;
+			input-enable;
+			bias-pull-down;
+		};
+
+		/*
+		 * merlin.dws gpio159 GPIO_NFC_RST_PIN (VEN) and gpio17 (firmware
+		 * download): outputs, no pull, low by default.
+		 */
+		pins-ven-fw {
+			pinmux = <PINMUX_GPIO159__FUNC_GPIO159>,
+				 <PINMUX_GPIO17__FUNC_GPIO17>;
+			bias-disable;
+		};
+
+		/*
+		 * merlin.dws gpio11 GPIO_NFC_SRCLKENAI_PIN: mode 1 (SRCLKENAI0),
+		 * input, pull-down. This is the chip's clock request. It is not
+		 * a GPIO for a driver: the SoC forwards it to the PMIC wrapper,
+		 * which switches the PMIC's XO_NFC clock buffer (set up by the
+		 * stock preloader, which is still on the phone). Kept in that
+		 * mode here so that nothing changes it by accident.
+		 */
+		pins-clkreq {
+			pinmux = <PINMUX_GPIO11__FUNC_SRCLKENAI0>;
+			input-enable;
+			bias-pull-down;
+		};
+	};
+};
+
+&i2c3 {
+	/*
+	 * i2c3 is a multi-channel controller like i2c4 (stock DT:
+	 * ch_offset_default = 0x100): the application processor's channel is at
+	 * +0x100. Proven on i2c4 only (camera_port/NOTES.md section 10),
+	 * assumed to be the same here.
+	 */
+	reg = <0 0x1100f100 0 0x100>,
+	      <0 0x11000300 0 0x100>;
+	clock-frequency = <400000>;	/* stock: clock-frequency = 0x61a80 */
+	pinctrl-0 = <&i2c3_pins>;
+	pinctrl-names = "default";
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	status = "okay";
+
+	nfc@28 {
+		compatible = "nxp,nxp-nci-i2c";
+		reg = <0x28>;
+		/* stock: interrupts = <9 IRQ_TYPE_LEVEL_HIGH ...>, nq-irq = pio 9 */
+		interrupts-extended = <&pio 9 IRQ_TYPE_LEVEL_HIGH>;
+		/* stock: nq-ven = pio 159, nq-firm = pio 17 */
+		enable-gpios = <&pio 159 GPIO_ACTIVE_HIGH>;
+		firmware-gpios = <&pio 17 GPIO_ACTIVE_HIGH>;
+		pinctrl-0 = <&nfc_pins>;
+		pinctrl-names = "default";
+	};
+};

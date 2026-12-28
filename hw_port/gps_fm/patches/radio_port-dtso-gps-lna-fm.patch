@@ -1,0 +1,90 @@
+radio_port: GPS LNA pinctrl states and the FM LNA switch in the connsys overlay
+
+Alternative to the separate overlay dts/mt6768-xiaomi-merlin-gps-fm.dtso (same content, folded
+into radio_port's own overlay; use one or the other, not both).
+
+Apply from the project root:  patch -p1 < hw_port/gps_fm/patches/radio_port-dtso-gps-lna-fm.patch
+
+Sources: stock device tree consys@18002000 pinctrl-names and gpslna@0/1/2 (pinmux 0x5e00 =
+GPIO94 mode 0); connectivity/common/common_main/platform/mtk_wcn_consys_hw.c:381-392 and
+wmt_plat_alps.c:1385-1416; connectivity/fmradio/core/fm_module.c:1435 (GPIO73).
+Checked: compiles with cpp + dtc -@ and merges with fdtoverlay onto
+mainline_boot/out/mt6768-xiaomi-merlin-nt36672a-ktd3137.dtb. Not booted.
+
+--- a/radio_port/mt6768-xiaomi-merlin-connsys.dtso	2026-12-12 01:04:02
++++ b/radio_port/mt6768-xiaomi-merlin-connsys.dtso	2026-12-12 01:04:02
+@@ -14,9 +14,14 @@
+  *     three cells per interrupt and 2 + 2 address/size cells, as /soc has;
+  *   - CONN is a power domain here, not the "conn" clock of downstream;
+  *   - mainline MT6358 has one vcn33 LDO for both vcn33_bt and vcn33_wifi;
+- *   - stock also has GPS LNA pinctrl states and wifi_ant_swap_gpio on the
+- *     consys node. Both are left out (GPS is out of scope, the lookup is
+- *     optional).
++ *   - the GPS LNA pinctrl states are stock's (GPIO94 low / high / low). The
++ *     driver reads the pin number from the child "pins_cmd_dat" of the node
++ *     behind pinctrl-1 and looks the states up by name, so the child name,
++ *     the state names and their order must stay as they are;
++ *   - fm-radio is not a stock node: the ported fmradio_drv finds it by its
++ *     compatible and takes the short-antenna LNA switch (GPIO73) from it;
++ *   - stock also has wifi_ant_swap_gpio on the consys node. It is left out
++ *     (the lookup is optional).
+  *
+  * The two reserved regions are what the project's TF-A will open for the CONN
+  * bus master in the EMI MPU (plat/mediatek/mt6768/drivers/emi_mpu): region 26
+@@ -29,10 +34,43 @@
+ /plugin/;
+ 
+ #include <dt-bindings/clock/mediatek,mt6768-infracfg-ao.h>
++#include <dt-bindings/gpio/gpio.h>
+ #include <dt-bindings/interrupt-controller/arm-gic.h>
+ #include <dt-bindings/interrupt-controller/irq.h>
++#include <dt-bindings/pinctrl/mediatek,mt6768-pinfunc.h>
+ #include <dt-bindings/power/mediatek,mt6768-power-controller.h>
+ 
++&{/} {
++	fm-radio {
++		compatible = "mediatek,mt6631-fm";
++		lna-gpios = <&pio 73 GPIO_ACTIVE_HIGH>;
++	};
++};
++
++&pio {
++	gps_lna_init_pins: gpslna-init-pins {
++		pins_cmd_dat {
++			pinmux = <PINMUX_GPIO94__FUNC_GPIO94>;
++			bias-disable;
++			output-low;
++		};
++	};
++
++	gps_lna_oh_pins: gpslna-oh-pins {
++		pins_cmd_dat {
++			pinmux = <PINMUX_GPIO94__FUNC_GPIO94>;
++			output-high;
++		};
++	};
++
++	gps_lna_ol_pins: gpslna-ol-pins {
++		pins_cmd_dat {
++			pinmux = <PINMUX_GPIO94__FUNC_GPIO94>;
++			output-low;
++		};
++	};
++};
++
+ &{/reserved-memory} {
+ 	consys_mem: consys-reserve-memory {
+ 		compatible = "mediatek,consys-reserve-memory";
+@@ -86,6 +124,12 @@
+ 		vcn28-supply = <&mt6358_vcn28_reg>;
+ 		vcn33_bt-supply = <&mt6358_vcn33_reg>;
+ 		vcn33_wifi-supply = <&mt6358_vcn33_reg>;
++		pinctrl-names = "default", "gps_lna_state_init",
++				"gps_lna_state_oh", "gps_lna_state_ol";
++		pinctrl-0 = <>;
++		pinctrl-1 = <&gps_lna_init_pins>;
++		pinctrl-2 = <&gps_lna_oh_pins>;
++		pinctrl-3 = <&gps_lna_ol_pins>;
+ 	};
+ 
+ 	wifi@18000000 {

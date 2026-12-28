@@ -1,0 +1,8 @@
+[Unit]
+Description=Tell U-Boot this boot worked (reset its boot counter)
+# Started by boot-confirm.timer: 40 s after boot, then every minute.
+After=ssh.service usb-gadget.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/boot-confirm

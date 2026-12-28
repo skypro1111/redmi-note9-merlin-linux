@@ -1,0 +1,10 @@
+[Unit]
+Description=Check every 2 min whether the charger input current needs tuning (once per plug-in, again every 6 h)
+
+[Timer]
+OnBootSec=150
+OnUnitActiveSec=2min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

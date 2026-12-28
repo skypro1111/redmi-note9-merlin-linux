@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+/*
+ * Xiaomi Redmi Note 9 (merlin): sensor nodes of the rear ultrawide (Samsung
+ * S5K4H7) and rear macro (GalaxyCore GC02M1) cameras.
+ *
+ * Applies on top of the device tree that already carries
+ * camera_port/dts/mt6768-xiaomi-merlin-camera.dtso (it uses its labels).
+ * This file only adds the two sensors: neither is connected to the seninf
+ * yet, so the working front and depth cameras are not affected and a sensor
+ * that fails its chip ID check cannot stall the media graph. Enough for the
+ * first test (probe reads the chip ID). The links are added by
+ *   merlin-cam-macro-link.dtso   macro -> seninf port 3 (CSI0B)
+ *   merlin-cam-uw-swap.dtso      ultrawide instead of the front camera on
+ *                                seninf port 2 (CSI2, behind the MIPI switch)
+ *
+ * NOT TESTED ON HARDWARE. Sources of every value: ../NOTES.md.
+ */
+
+/dts-v1/;
+/plugin/;
+
+#include <dt-bindings/clock/mediatek,mt6768-topckgen.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/pinctrl/mediatek,mt6768-pinfunc.h>
+
+/* Ultrawide AVDD 2.8 V (vendor power table: {AVDD, Vol_2800}) */
+&mt6358_vcama1_reg {
+	regulator-min-microvolt = <2800000>;
+	regulator-max-microvolt = <2800000>;
+};
+
+&i2c2 {
+	/*
+	 * Multi-channel controller like i2c4: the register block the
+	 * application processor transfers on is channel 1, at +0x100 (stock
+	 * device tree: ch_offset_default = <0x100>). Same change as the
+	 * camera overlay makes for i2c4, which is the tested one; i2c2 itself
+	 * has not run under mainline yet.
+	 */
+	reg = <0 0x11009100 0 0x100>,
+	      <0 0x11000180 0 0x180>;
+	clock-frequency = <400000>;
+	pinctrl-0 = <&i2c2_pins>;
+	pinctrl-names = "default";
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	status = "okay";
+
+	/* Rear ultrawide, 8 MP */
+	cam_uw: camera@2d {
+		compatible = "samsung,s5k4h7";
+		reg = <0x2d>;
+		/* CMMCLK2 = CAMTG2 mux at 24 MHz, shared with the front sensor */
+		clocks = <&topckgen CLK_TOP_CAMTG2_SEL>;
+		assigned-clocks = <&topckgen CLK_TOP_CAMTG2_SEL>;
+		assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_192M_D8>;
+		reset-gpios = <&pio 7 GPIO_ACTIVE_LOW>;
+		/*
+		 * The clock pin GPIO108 is not listed here: the front sensor
+		 * node already owns it (cam_front_pins), and a pin can be
+		 * muxed by one device only. As long as the front sensor
+		 * driver is bound, the pin carries CMMCLK2 for this sensor
+		 * too. merlin-cam-uw-swap.dtso, which disables the front
+		 * sensor, adds the pin here.
+		 */
+		pinctrl-0 = <&cam_uw_pins>;
+		pinctrl-names = "default";
+		vdda-supply = <&mt6358_vcama1_reg>;
+		vddd-supply = <&mt6358_vcamd_reg>;
+		vddio-supply = <&mt6358_vcamio_reg>;
+
+		port {
+			uw_out: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <350000000>;
+			};
+		};
+	};
+};
+
+&i2c4 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	/* Rear macro, 2 MP */
+	cam_macro: camera@37 {
+		compatible = "galaxycore,gc02m1";
+		reg = <0x37>;
+		/* CMMCLK3 = CAMTG3 mux at 24 MHz */
+		clocks = <&topckgen CLK_TOP_CAMTG3_SEL>;
+		assigned-clocks = <&topckgen CLK_TOP_CAMTG3_SEL>;
+		assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_192M_D8>;
+		reset-gpios = <&pio 112 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam_macro_pins>;
+		pinctrl-names = "default";
+		dovdd-supply = <&mt6358_vcamio_reg>;
+		avdd-supply = <&mt6358_vcama2_reg>;
+
+		port {
+			macro_out: endpoint {
+				data-lanes = <1>;
+				link-frequencies = /bits/ 64 <336000000>;
+			};
+		};
+	};
+};
+
+&pio {
+	i2c2_pins: i2c2-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO103__FUNC_SCL2>,
+				 <PINMUX_GPIO104__FUNC_SDA2>;
+			bias-pull-up;
+			input-enable;
+		};
+	};
+
+	cam_uw_pins: cam-uw-pins {
+		pins-rst {
+			pinmux = <PINMUX_GPIO7__FUNC_GPIO7>;
+		};
+	};
+
+	/* Used by merlin-cam-uw-swap.dtso only */
+	cam_uw_mclk_pins: cam-uw-mclk-pins {
+		pins-mclk {
+			pinmux = <PINMUX_GPIO108__FUNC_CMMCLK2>;
+		};
+	};
+
+	cam_macro_pins: cam-macro-pins {
+		pins-mclk {
+			pinmux = <PINMUX_GPIO111__FUNC_CMMCLK3>;
+		};
+
+		pins-rst {
+			pinmux = <PINMUX_GPIO112__FUNC_GPIO112>;
+		};
+	};
+};

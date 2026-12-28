@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""modem-status: the modem and mobile data state for people and status bars.
+
+Reads /run/mobile-data.status (written by mobile-data.service, mobile_mux.py) and the two units'
+states. Sends nothing to the modem. Usage:
+  modem-status            a few lines
+  modem-status --line     one line (hwstat)
+  modem-status --waybar   JSON for a waybar "custom" module (exec + return-type json, interval 30)
+  modem-status --json     the raw status
+"""
+import json, os, subprocess, sys, time
+
+STATUS = os.environ.get("MD_STATUS", "/run/mobile-data.status")
+STALE_S = 120
+REG = {0: "not registered", 1: "home", 2: "searching", 3: "denied", 4: "unknown", 5: "roaming"}
+
+
+def unit(name):
+    try:
+        return subprocess.run(["systemctl", "is-active", name], capture_output=True, text=True).stdout.strip()
+    except OSError:
+        return "?"
+
+
+def load():
+    try:
+        s = json.load(open(STATUS))
+    except (OSError, ValueError):
+        return None
+    s["age"] = int(time.time()) - int(s.get("time", 0))
+    return s
+
+
+def mask_ip(a):
+    """10.194.145.108 -> 10.194.x.x (the full address is in --json only)."""
+    p = str(a or "").split(".")
+    return ".".join(p[:2] + ["x", "x"]) if len(p) == 4 else (a or "")
+
+
+def bars(q):
+    return "".join("▂▄▆█"[i] if q >= (i + 1) * 25 - 12 else " " for i in range(4))
+
+
+def summary(s, modem):
+    if not s or s.get("state") == "down" or s["age"] > STALE_S:
+        why = "modem %s" % modem if modem != "active" else ("no data service" if not s else
+                                                              "data down" if s.get("state") == "down" else "status stale")
+        return None, why
+    op = s.get("operator") or "?"
+    act = (s.get("act") or "").upper()
+    sig = "%d dBm" % s["dbm"] if s.get("dbm") is not None else "no signal value"
+    reg = REG.get(s.get("reg"), "?")
+    data = "%s %s" % (s.get("if"), mask_ip(s.get("addr"))) if s.get("state") == "connected" else s.get("state")
+    return {"op": op, "act": act, "sig": sig, "q": s.get("quality", 0), "reg": reg, "data": data}, None
+
+
+def main():
+    mode = sys.argv[1] if len(sys.argv) > 1 else ""
+    s = load()
+    if mode == "--json":
+        print(json.dumps(s))
+        return 0
+    modem, data = unit("modem.service"), unit("mobile-data.service")
+    v, why = summary(s, modem)
+    if mode == "--waybar":
+        if v:
+            print(json.dumps({"text": "%s %s %s" % (bars(v["q"]), v["act"], v["op"]),
+                              "tooltip": "%s, %s, %s\n%s" % (v["op"], v["reg"], v["sig"], v["data"]),
+                              "class": "connected" if s.get("state") == "connected" else "registered",
+                              "percentage": v["q"]}))
+        else:
+            print(json.dumps({"text": "no modem", "tooltip": why, "class": "down", "percentage": 0}))
+        return 0
+    if mode == "--line":
+        print("%s %s, %s, %s %d%%, data %s" % (v["op"], v["act"], v["reg"], v["sig"], v["q"], v["data"]) if v
+              else "%s (modem.service %s, mobile-data.service %s)" % (why, modem, data))
+        return 0
+    print("modem.service        %s" % modem)
+    print("mobile-data.service  %s" % data)
+    if v:
+        print("operator             %s %s (%s)" % (v["op"], v["act"], v["reg"]))
+        print("signal               %s, %d %%  %s" % (v["sig"], v["q"], bars(v["q"])))
+        print("data                 %s" % v["data"])
+        if s.get("rx_bytes") is not None:
+            print("traffic              rx %d KiB, tx %d KiB" % (s["rx_bytes"] >> 10, s["tx_bytes"] >> 10))
+        print("updated              %d s ago" % s["age"])
+    else:
+        print("status               %s" % why)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

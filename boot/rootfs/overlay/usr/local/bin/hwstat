@@ -1,0 +1,19 @@
+#!/bin/sh
+# One-screen hardware status of the phone: battery, charger, temperatures, CPU clocks, WiFi, modem.
+adc=$(grep -l MT6358 /sys/bus/iio/devices/iio:device*/name 2>/dev/null | head -1 | xargs -r dirname)
+if [ -n "$adc" ]; then
+	awk -v r="$(cat $adc/in_voltage0_raw)" -v s="$(cat $adc/in_voltage0_scale)" 'BEGIN{printf "battery      %.3f V\n", r*s/1000}'
+fi
+P=/sys/class/power_supply/smb1351-usb
+[ -d $P ] && echo "charger      $(cat $P/status), online $(cat $P/online), float $(( $(cat $P/constant_charge_voltage)/1000 )) mV, input limit $(( $(cat $P/input_current_limit)/1000 )) mA"
+G=/sys/class/power_supply/mt6358-battery
+[ -d $G ] && echo "gauge        $(cat $G/capacity) %, $(( $(cat $G/current_now)/1000 )) mA, $(( $(cat $G/charge_now)/1000 )) of $(( $(cat $G/charge_full_design)/1000 )) mAh, $(cat $G/status)"
+printf "temperature "; for z in /sys/class/thermal/thermal_zone*; do t=$(cat $z/temp 2>/dev/null) || continue; printf " %s %d" "$(cat $z/type | sed 's/-thermal//')" $((t/1000)); done; echo " (C)"
+printf "cpu clocks  "; for p in /sys/devices/system/cpu/cpufreq/policy*; do printf " %s: %d MHz" "$(cat $p/related_cpus | tr ' ' ',')" $(( $(cat $p/scaling_cur_freq)/1000 )); done; echo
+echo "load         $(cut -d' ' -f1-3 /proc/loadavg), up $(awk '{printf "%dh %dm", $1/3600, ($1%3600)/60}' /proc/uptime)"
+echo "memory       $(free -m | awk 'NR==2{printf "%d of %d MiB used", $3, $2}'), disk $(df -h / | awk 'NR==2{print $3" of "$2}')"
+if [ -e /sys/class/net/wlan0 ]; then
+	echo "wifi         $(cat /sys/class/net/wlan0/operstate), $(ip -4 -o addr show wlan0 | awk '{print $4}'), $(iw dev wlan0 link 2>/dev/null | awk '/SSID/{s=$2} /signal/{g=$2" dBm"} /tx bitrate/{b=$3" Mbit/s"} END{print s", "g", "b}')"
+fi
+echo "usb          $(cat /sys/class/udc/*/state 2>/dev/null)"
+[ -x /usr/local/bin/modem-status ] && echo "modem        $(modem-status --line)"

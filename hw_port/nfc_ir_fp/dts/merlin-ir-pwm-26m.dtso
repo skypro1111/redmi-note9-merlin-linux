@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+/*
+ * Xiaomi Redmi Note 9 (merlin): OPT-IN experiment for the IR transmitter,
+ * not part of the default trees in out/dtb/. Apply it only after the carrier
+ * was measured without it (NOTES.md, B.3), because it changes the clock that
+ * is being measured.
+ *
+ * NOT TESTED ON HARDWARE.
+ *
+ * The functional clock of the PWM block (pwm_sel) pinned to the 26 MHz
+ * crystal, the clock the vendor IR driver computes with (mtk_irtx_pwm.c:48
+ * IRTX_PWM_CLOCK 26000000). The mainline driver computes the period from the
+ * rate of this clock.
+ *
+ * The clock source switch in infracfg_ao + 0x410 that the vendor driver also
+ * sets is not in here: no device tree binding writes it. Read and set it
+ * with drivers/merlin-probe/mt6768_pwm_clksrc.ko.
+ */
+
+/dts-v1/;
+/plugin/;
+
+#include <dt-bindings/clock/mediatek,mt6768-topckgen.h>
+
+&pwm1 {
+	assigned-clocks = <&topckgen CLK_TOP_PWM_SEL>;
+	assigned-clock-parents = <&clk26m>;
+};

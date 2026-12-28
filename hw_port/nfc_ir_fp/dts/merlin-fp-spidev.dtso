@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+/*
+ * Xiaomi Redmi Note 9 (merlin): fingerprint sensor on spi2 exposed through
+ * spidev, ONLY to read which sensor is fitted (tools/fp_id). This is not a
+ * driver and not meant to stay in the boot device tree.
+ *
+ * NOT TESTED ON HARDWARE. See ../NOTES.md, part C.
+ *
+ * The compatible is a borrowed one from the spidev match list: spidev
+ * refuses a node without a listed compatible, and no binding exists for
+ * either candidate sensor (FPC1022, Goodix GF3xxx).
+ */
+
+/dts-v1/;
+/plugin/;
+
+#include <dt-bindings/pinctrl/mediatek,mt6768-pinfunc.h>
+
+&pio {
+	/* stock merlin.dts: CS GPIO25 = SPI2_CSB; merlin.dws gpio25..28 mode 2 */
+	fp_spi_pins: fp-spi-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO25__FUNC_SPI2_CSB>,
+				 <PINMUX_GPIO26__FUNC_SPI2_MO>,
+				 <PINMUX_GPIO27__FUNC_SPI2_CLK>;
+			bias-disable;
+		};
+
+		pins-mi {
+			pinmux = <PINMUX_GPIO28__FUNC_SPI2_MI>;
+			input-enable;
+			bias-disable;
+		};
+
+		/* stock fingerprint_reset_high/low: GPIO31, GPIO mode, output */
+		pins-rst {
+			pinmux = <PINMUX_GPIO31__FUNC_GPIO31>;
+			bias-disable;
+		};
+
+		/* stock fpc,gpio_irq = pio 8; left as a plain input here */
+		pins-irq {
+			pinmux = <PINMUX_GPIO8__FUNC_GPIO8>;
+			input-enable;
+			bias-disable;
+		};
+	};
+};
+
+/*
+ * Sensor supply: the vendor Goodix driver takes "vldo28" at 2.8 V and never
+ * releases it (gf_spi_tee.c:2060-2069). spidev cannot own a regulator, so the
+ * rail is forced on for this identification tree.
+ */
+&mt6358_vldo28_reg {
+	regulator-min-microvolt = <2800000>;
+	regulator-max-microvolt = <2800000>;
+	regulator-always-on;
+};
+
+&spi2 {
+	pinctrl-0 = <&fp_spi_pins>;
+	pinctrl-names = "default";
+	mediatek,pad-select = <0>;	/* stock spi2: mediatek,pad-select = 0 */
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	status = "okay";
+
+	fp-probe@0 {
+		compatible = "rohm,dh2228fv";	/* borrowed, see above */
+		reg = <0>;
+		spi-max-frequency = <1000000>;	/* fpc1022_tee.c: spi_speed 1 MHz */
+	};
+};

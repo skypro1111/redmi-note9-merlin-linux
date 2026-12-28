@@ -1,0 +1,7 @@
+#!/bin/sh
+# mobile-data.service: CMUX on the modem's AT port, NetAgent, PDN, ccmni0 configured; stays in the
+# foreground serving the modem until SIGTERM (then deactivates the PDN). Settings:
+# /etc/default/mobile-data. Exit 4 = the network dropped the PDN (the unit restarts it).
+D=/usr/local/lib/modem/$(uname -r)
+[ -e "$D/mobile_mux.py" ] || { echo "mobile-data: no modem files in $D"; exit 1; }
+exec python3 "$D/mobile_mux.py" up

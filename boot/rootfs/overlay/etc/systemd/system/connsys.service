@@ -1,0 +1,12 @@
+[Unit]
+Description=MediaTek CONNSYS: load the WiFi stack and switch WiFi on
+After=local-fs.target systemd-udevd.service
+Before=network-pre.target
+Wants=network-pre.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/connsys-up
+TimeoutStartSec=120
+[Install]
+WantedBy=multi-user.target

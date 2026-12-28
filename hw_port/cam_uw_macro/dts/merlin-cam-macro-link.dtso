@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+/*
+ * Redmi Note 9 (merlin): connect the macro sensor (GC02M1) to the seninf.
+ * Applies on top of merlin-cam-uw-macro.dtso.
+ *
+ * Path: GC02M1, 1 data lane -> CSI0B half of the CSI0 port (2D1C) -> seninf
+ * input port 3 = SENINF2 -> default route to output port 7 = MUX5 -> CAMSV at
+ * 0x1a053000. The seninf node already lists the PHY for this input
+ * (phy-names "csi0b" = <&csi_rx0 MT6768_CSI_RX_2D1C_B>) and has an empty
+ * port@3; only the endpoint is missing.
+ *
+ * Once this is applied the seninf waits for the macro sensor as well: if the
+ * GC02M1 driver is not loaded or fails its chip ID check, the media graph
+ * never completes and the front and depth cameras are gone too. Use it only
+ * after the chip ID test passed with merlin-cam-uw-macro.dtso alone.
+ *
+ * NOT TESTED ON HARDWARE.
+ */
+
+/dts-v1/;
+/plugin/;
+
+&{/soc/csi@1a040000/ports/port@3} {
+	seninf_in_macro: endpoint {
+		/*
+		 * Positions in the CSI0B half, the same as the depth sensor
+		 * uses in the CSI0A half: clock on L1, data lane 0 on L0
+		 * (vendor HAL: 2D1C halves have the clock on L1 and the
+		 * identity lane order).
+		 */
+		clock-lanes = <1>;
+		data-lanes = <0>;
+		remote-endpoint = <&macro_out>;
+	};
+};
+
+&macro_out {
+	remote-endpoint = <&seninf_in_macro>;
+};

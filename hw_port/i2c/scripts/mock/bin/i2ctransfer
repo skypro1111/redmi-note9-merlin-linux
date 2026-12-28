@@ -1,0 +1,17 @@
+#!/bin/sh
+. "$(dirname "$0")/lib.sh"
+shift 3   # -f -y BUS
+spec=$1; addr=${spec#*@}; a=${addr#0x}
+last=""; for x in "$@"; do last=$x; done
+rn=0; case $last in r*) rn=${last#r}; rn=${rn%@*} ;; esac
+case $spec in w*) wn=${spec%@*}; wn=${wn#w} ;; *) wn=0 ;; esac
+how=fifo; [ "$rn" -gt 8 ] && how=dma
+bytes() { i=0; o=""; for b in 0x01 0x07 0x14 0x04 0x1d 0x0f 0x2d 0x18; do o="$o $b"; done; while [ $(echo $o | wc -w) -lt $1 ]; do o="$o 0xff"; done; echo $o | cut -d' ' -f1-$1; }
+if must_hang $a i2ctransfer; then sleep 2; rec $a $wn $rn -110 $how; echo "Error: Sending messages failed: Connection timed out"; exit 1; fi
+case $a in
+51) rec $a $wn $rn 0 $how; [ "$rn" -gt 0 ] && bytes $rn; exit 0 ;;
+50|52) rec $a $wn $rn 0 $how; [ "$rn" -gt 0 ] && echo 0x07; exit 0 ;;
+esac
+if [ "$MOCK" = broken ] && [ "$rn" -gt 0 ]; then rec $a $wn $rn 0 $how; o=""; i=0; while [ $i -lt $rn ]; do o="$o 0x00"; i=$((i+1)); done; echo $o; exit 0; fi
+rec $a $wn $rn -6 $how
+echo "Error: Sending messages failed: No such device or address"; exit 1

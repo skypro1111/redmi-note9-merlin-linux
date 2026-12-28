@@ -1,0 +1,812 @@
+diff -ruN -x '*.o' -x '*.cmd' -x '*.ko' -x '*.mod' -x '*.mod.c' -x '.tmp*' -x Module.symvers -x modules.order -x '*.a' -x 'built-in*' /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/wlan/adaptor/fw_log_wifi.c wlan/adaptor/fw_log_wifi.c
+--- /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/wlan/adaptor/fw_log_wifi.c	2023-07-10 20:31:55.000000000 +0000
++++ wlan/adaptor/fw_log_wifi.c	2026-08-05 08:12:43.457349822 +0000
+@@ -322,7 +322,7 @@
+ 	if (result < 0)
+ 		return result;
+ 
+-	fw_log_wifi_dev->driver_class = class_create(THIS_MODULE, FW_LOG_WIFI_DRIVER_NAME);
++	fw_log_wifi_dev->driver_class = class_create(FW_LOG_WIFI_DRIVER_NAME);
+ 
+ 	if (IS_ERR(fw_log_wifi_dev->driver_class)) {
+ 		result = -ENOMEM;
+diff -ruN -x '*.o' -x '*.cmd' -x '*.ko' -x '*.mod' -x '*.mod.c' -x '.tmp*' -x Module.symvers -x modules.order -x '*.a' -x 'built-in*' /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/wlan/adaptor/wmt_cdev_wifi.c wlan/adaptor/wmt_cdev_wifi.c
+--- /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/wlan/adaptor/wmt_cdev_wifi.c	2023-07-10 20:31:55.000000000 +0000
++++ wlan/adaptor/wmt_cdev_wifi.c	2026-08-05 08:12:43.456349808 +0000
+@@ -727,7 +727,7 @@
+ 		goto error;
+ 
+ #if CREATE_NODE_DYNAMIC	/* mknod replace */
+-	wmtwifi_class = class_create(THIS_MODULE, "wmtWifi");
++	wmtwifi_class = class_create("wmtWifi");
+ 	if (IS_ERR(wmtwifi_class))
+ 		goto error;
+ 	wmtwifi_dev = device_create(wmtwifi_class, NULL, wifi_devno, NULL,
+diff -ruN -x '*.o' -x '*.cmd' -x '*.ko' -x '*.mod' -x '*.mod.c' -x '.tmp*' -x Module.symvers -x modules.order -x '*.a' -x 'built-in*' /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_cfg80211.c wlan/core/gen4m/os/linux/gl_cfg80211.c
+--- /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_cfg80211.c	2023-07-10 20:31:55.000000000 +0000
++++ wlan/core/gen4m/os/linux/gl_cfg80211.c	2026-08-05 08:16:54.081055733 +0000
+@@ -4017,19 +4017,19 @@
+ 
+ 	if (params == NULL)
+ 		return 0;
+-	else if (params->supported_rates == NULL)
++	else if (params->link_sta_params.supported_rates == NULL)
+ 		return 0;
+ 
+ 	/* init */
+ 	kalMemZero(&rCmdUpdate, sizeof(rCmdUpdate));
+ 	kalMemCopy(rCmdUpdate.aucPeerMac, mac, 6);
+ 
+-	if (params->supported_rates != NULL) {
++	if (params->link_sta_params.supported_rates != NULL) {
+ 
+-		u4Temp = params->supported_rates_len;
++		u4Temp = params->link_sta_params.supported_rates_len;
+ 		if (u4Temp > CMD_PEER_UPDATE_SUP_RATE_MAX)
+ 			u4Temp = CMD_PEER_UPDATE_SUP_RATE_MAX;
+-		kalMemCopy(rCmdUpdate.aucSupRate, params->supported_rates,
++		kalMemCopy(rCmdUpdate.aucSupRate, params->link_sta_params.supported_rates,
+ 			   u4Temp);
+ 		rCmdUpdate.u2SupRateLen = u4Temp;
+ 	}
+@@ -4052,30 +4052,30 @@
+ 		rCmdUpdate.u2ExtCapLen = u4Temp;
+ 	}
+ 
+-	if (params->ht_capa != NULL) {
++	if (params->link_sta_params.ht_capa != NULL) {
+ 
+-		rCmdUpdate.rHtCap.u2CapInfo = params->ht_capa->cap_info;
++		rCmdUpdate.rHtCap.u2CapInfo = params->link_sta_params.ht_capa->cap_info;
+ 		rCmdUpdate.rHtCap.ucAmpduParamsInfo =
+-			params->ht_capa->ampdu_params_info;
++			params->link_sta_params.ht_capa->ampdu_params_info;
+ 		rCmdUpdate.rHtCap.u2ExtHtCapInfo =
+-			params->ht_capa->extended_ht_cap_info;
++			params->link_sta_params.ht_capa->extended_ht_cap_info;
+ 		rCmdUpdate.rHtCap.u4TxBfCapInfo =
+-			params->ht_capa->tx_BF_cap_info;
++			params->link_sta_params.ht_capa->tx_BF_cap_info;
+ 		rCmdUpdate.rHtCap.ucAntennaSelInfo =
+-			params->ht_capa->antenna_selection_info;
++			params->link_sta_params.ht_capa->antenna_selection_info;
+ 		kalMemCopy(rCmdUpdate.rHtCap.rMCS.arRxMask,
+-			   params->ht_capa->mcs.rx_mask,
++			   params->link_sta_params.ht_capa->mcs.rx_mask,
+ 			   sizeof(rCmdUpdate.rHtCap.rMCS.arRxMask));
+ 
+ 		rCmdUpdate.rHtCap.rMCS.u2RxHighest =
+-			params->ht_capa->mcs.rx_highest;
++			params->link_sta_params.ht_capa->mcs.rx_highest;
+ 		rCmdUpdate.rHtCap.rMCS.ucTxParams =
+-			params->ht_capa->mcs.tx_params;
++			params->link_sta_params.ht_capa->mcs.tx_params;
+ 		rCmdUpdate.fgIsSupHt = TRUE;
+ 	}
+ 	/* vht */
+ 
+-	if (params->vht_capa != NULL) {
++	if (params->link_sta_params.vht_capa != NULL) {
+ 		/* rCmdUpdate.rVHtCap */
+ 		/* rCmdUpdate.rVHtCap */
+ 	}
+@@ -4143,19 +4143,19 @@
+ 
+ 	if (params == NULL)
+ 		return 0;
+-	else if (params->supported_rates == NULL)
++	else if (params->link_sta_params.supported_rates == NULL)
+ 		return 0;
+ 
+ 	/* init */
+ 	kalMemZero(&rCmdUpdate, sizeof(rCmdUpdate));
+ 	kalMemCopy(rCmdUpdate.aucPeerMac, mac, 6);
+ 
+-	if (params->supported_rates != NULL) {
++	if (params->link_sta_params.supported_rates != NULL) {
+ 
+-		u4Temp = params->supported_rates_len;
++		u4Temp = params->link_sta_params.supported_rates_len;
+ 		if (u4Temp > CMD_PEER_UPDATE_SUP_RATE_MAX)
+ 			u4Temp = CMD_PEER_UPDATE_SUP_RATE_MAX;
+-		kalMemCopy(rCmdUpdate.aucSupRate, params->supported_rates,
++		kalMemCopy(rCmdUpdate.aucSupRate, params->link_sta_params.supported_rates,
+ 			   u4Temp);
+ 		rCmdUpdate.u2SupRateLen = u4Temp;
+ 	}
+@@ -4178,30 +4178,30 @@
+ 		rCmdUpdate.u2ExtCapLen = u4Temp;
+ 	}
+ 
+-	if (params->ht_capa != NULL) {
++	if (params->link_sta_params.ht_capa != NULL) {
+ 
+-		rCmdUpdate.rHtCap.u2CapInfo = params->ht_capa->cap_info;
++		rCmdUpdate.rHtCap.u2CapInfo = params->link_sta_params.ht_capa->cap_info;
+ 		rCmdUpdate.rHtCap.ucAmpduParamsInfo =
+-			params->ht_capa->ampdu_params_info;
++			params->link_sta_params.ht_capa->ampdu_params_info;
+ 		rCmdUpdate.rHtCap.u2ExtHtCapInfo =
+-			params->ht_capa->extended_ht_cap_info;
++			params->link_sta_params.ht_capa->extended_ht_cap_info;
+ 		rCmdUpdate.rHtCap.u4TxBfCapInfo =
+-			params->ht_capa->tx_BF_cap_info;
++			params->link_sta_params.ht_capa->tx_BF_cap_info;
+ 		rCmdUpdate.rHtCap.ucAntennaSelInfo =
+-			params->ht_capa->antenna_selection_info;
++			params->link_sta_params.ht_capa->antenna_selection_info;
+ 		kalMemCopy(rCmdUpdate.rHtCap.rMCS.arRxMask,
+-			   params->ht_capa->mcs.rx_mask,
++			   params->link_sta_params.ht_capa->mcs.rx_mask,
+ 			   sizeof(rCmdUpdate.rHtCap.rMCS.arRxMask));
+ 
+ 		rCmdUpdate.rHtCap.rMCS.u2RxHighest =
+-			params->ht_capa->mcs.rx_highest;
++			params->link_sta_params.ht_capa->mcs.rx_highest;
+ 		rCmdUpdate.rHtCap.rMCS.ucTxParams =
+-			params->ht_capa->mcs.tx_params;
++			params->link_sta_params.ht_capa->mcs.tx_params;
+ 		rCmdUpdate.fgIsSupHt = TRUE;
+ 	}
+ 	/* vht */
+ 
+-	if (params->vht_capa != NULL) {
++	if (params->link_sta_params.vht_capa != NULL) {
+ 		/* rCmdUpdate.rVHtCap */
+ 		/* rCmdUpdate.rVHtCap */
+ 	}
+@@ -6227,7 +6227,7 @@
+ int mtk_cfg_start_radar_detection(struct wiphy *wiphy,
+ 				  struct net_device *dev,
+ 				  struct cfg80211_chan_def *chandef,
+-				  unsigned int cac_time_ms)
++				  u32 cac_time_ms, int link_id)
+ {
+ 	struct GLUE_INFO *prGlueInfo = NULL;
+ 
+@@ -6488,7 +6488,7 @@
+ }
+ 
+ int mtk_cfg_add_key(struct wiphy *wiphy,
+-		    struct net_device *ndev, u8 key_index,
++		    struct net_device *ndev, int link_id, u8 key_index,
+ 		    bool pairwise, const u8 *mac_addr,
+ 		    struct key_params *params)
+ {
+@@ -6512,7 +6512,7 @@
+ }
+ 
+ int mtk_cfg_get_key(struct wiphy *wiphy,
+-		    struct net_device *ndev, u8 key_index,
++		    struct net_device *ndev, int link_id, u8 key_index,
+ 		    bool pairwise, const u8 *mac_addr, void *cookie,
+ 		    void (*callback)(void *cookie, struct key_params *))
+ {
+@@ -6535,7 +6535,7 @@
+ }
+ 
+ int mtk_cfg_del_key(struct wiphy *wiphy,
+-		    struct net_device *ndev, u8 key_index,
++		    struct net_device *ndev, int link_id, u8 key_index,
+ 		    bool pairwise, const u8 *mac_addr)
+ {
+ 	struct GLUE_INFO *prGlueInfo = NULL;
+@@ -6558,7 +6558,7 @@
+ 
+ int mtk_cfg_set_default_key(struct wiphy *wiphy,
+ 			    struct net_device *ndev,
+-			    u8 key_index, bool unicast, bool multicast)
++			    int link_id, u8 key_index, bool unicast, bool multicast)
+ {
+ 	struct GLUE_INFO *prGlueInfo = NULL;
+ 
+@@ -6579,7 +6579,7 @@
+ }
+ 
+ int mtk_cfg_set_default_mgmt_key(struct wiphy *wiphy,
+-		struct net_device *ndev, u8 key_index)
++		struct net_device *ndev, int link_id, u8 key_index)
+ {
+ 	struct GLUE_INFO *prGlueInfo = NULL;
+ 
+@@ -6709,13 +6709,13 @@
+ #if KERNEL_VERSION(3, 18, 0) <= CFG80211_VERSION_CODE
+ int mtk_cfg_tdls_mgmt(struct wiphy *wiphy,
+ 		      struct net_device *dev,
+-		      const u8 *peer, u8 action_code, u8 dialog_token,
++		      const u8 *peer, int link_id, u8 action_code, u8 dialog_token,
+ 		      u16 status_code, u32 peer_capability,
+ 		      bool initiator, const u8 *buf, size_t len)
+ #elif KERNEL_VERSION(3, 16, 0) <= CFG80211_VERSION_CODE
+ int mtk_cfg_tdls_mgmt(struct wiphy *wiphy,
+ 		      struct net_device *dev,
+-		      const u8 *peer, u8 action_code, u8 dialog_token,
++		      const u8 *peer, int link_id, u8 action_code, u8 dialog_token,
+ 		      u16 status_code, u32 peer_capability,
+ 		      const u8 *buf, size_t len)
+ #else
+@@ -7204,6 +7204,26 @@
+ 
+ void mtk_cfg_mgmt_frame_register(struct wiphy *wiphy,
+ 				 struct wireless_dev *wdev,
++				 u16 frame_type, bool reg);
++
++/* PORT 6.18: cfg80211 bo .mgmt_frame_register (goi tung frame_type mot)
++ * tu v5.8, thay bang .update_mgmt_frame_registrations (mot bitmask stype).
++ * gen4m chi quan tam PROBE_REQ va ACTION, nen ta giai bitmask ra 2 lan goi
++ * vao dung ham cu -> khong doi hanh vi. */
++void mtk_cfg_update_mgmt_frame_registrations(struct wiphy *wiphy,
++				 struct wireless_dev *wdev,
++				 struct mgmt_frame_regs *upd)
++{
++	u32 stypes = upd->interface_stypes;
++
++	mtk_cfg_mgmt_frame_register(wiphy, wdev, MAC_FRAME_PROBE_REQ,
++		!!(stypes & BIT(IEEE80211_STYPE_PROBE_REQ >> 4)));
++	mtk_cfg_mgmt_frame_register(wiphy, wdev, MAC_FRAME_ACTION,
++		!!(stypes & BIT(IEEE80211_STYPE_ACTION >> 4)));
++}
++
++void mtk_cfg_mgmt_frame_register(struct wiphy *wiphy,
++				 struct wireless_dev *wdev,
+ 				 u16 frame_type, bool reg)
+ {
+ 	struct GLUE_INFO *prGlueInfo = NULL;
+@@ -7367,7 +7387,7 @@
+ 
+ int mtk_cfg_change_beacon(struct wiphy *wiphy,
+ 			  struct net_device *dev,
+-			  struct cfg80211_beacon_data *info)
++			  struct cfg80211_ap_update *info)
+ {
+ 	struct GLUE_INFO *prGlueInfo = NULL;
+ 
+@@ -7383,11 +7403,11 @@
+ 		return -EFAULT;
+ 	}
+ 
+-	return mtk_p2p_cfg80211_change_beacon(wiphy, dev, info);
++	return mtk_p2p_cfg80211_change_beacon(wiphy, dev, &info->beacon);
+ }
+ 
+ int mtk_cfg_stop_ap(struct wiphy *wiphy,
+-		    struct net_device *dev)
++		    struct net_device *dev, unsigned int link_id)
+ {
+ 	struct GLUE_INFO *prGlueInfo = NULL;
+ 
+@@ -7407,7 +7427,7 @@
+ }
+ 
+ int mtk_cfg_set_wiphy_params(struct wiphy *wiphy,
+-			     u32 changed)
++			     int radio_idx, u32 changed)
+ {
+ 	struct GLUE_INFO *prGlueInfo = NULL;
+ 
+@@ -7424,7 +7444,7 @@
+ 
+ int mtk_cfg_set_bitrate_mask(struct wiphy *wiphy,
+ 			     struct net_device *dev,
+-			     const u8 *peer,
++			     unsigned int link_id, const u8 *peer,
+ 			     const struct cfg80211_bitrate_mask *mask)
+ {
+ 	struct GLUE_INFO *prGlueInfo = NULL;
+@@ -7447,7 +7467,7 @@
+ 
+ int mtk_cfg_set_txpower(struct wiphy *wiphy,
+ 			struct wireless_dev *wdev,
+-			enum nl80211_tx_power_setting type, int mbm)
++			int radio_idx, enum nl80211_tx_power_setting type, int mbm)
+ {
+ 	struct GLUE_INFO *prGlueInfo = NULL;
+ 
+@@ -7468,7 +7488,7 @@
+ 
+ int mtk_cfg_get_txpower(struct wiphy *wiphy,
+ 			struct wireless_dev *wdev,
+-			int *dbm)
++			int radio_idx, unsigned int link_id, int *dbm)
+ {
+ 	struct GLUE_INFO *prGlueInfo = NULL;
+ 
+diff -ruN -x '*.o' -x '*.cmd' -x '*.ko' -x '*.mod' -x '*.mod.c' -x '.tmp*' -x Module.symvers -x modules.order -x '*.a' -x 'built-in*' /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_init.c wlan/core/gen4m/os/linux/gl_init.c
+--- /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_init.c	2023-07-10 20:31:55.000000000 +0000
++++ wlan/core/gen4m/os/linux/gl_init.c	2026-08-05 08:20:35.708323321 +0000
+@@ -126,7 +126,7 @@
+ 
+ MODULE_AUTHOR(NIC_AUTHOR);
+ MODULE_DESCRIPTION(NIC_DESC);
+-MODULE_SUPPORTED_DEVICE(NIC_NAME);
++/* PORT 6.18: MODULE_SUPPORTED_DEVICE() da bi xoa o v5.12 */
+ 
+ /* MODULE_LICENSE("MTK Propietary"); */
+ MODULE_LICENSE("Dual BSD/GPL");
+@@ -493,7 +493,8 @@
+ 	.cancel_remain_on_channel = mtk_cfg_cancel_remain_on_channel,
+ 	.mgmt_tx = mtk_cfg_mgmt_tx,
+ 	/* .mgmt_tx_cancel_wait        = mtk_cfg80211_mgmt_tx_cancel_wait, */
+-	.mgmt_frame_register = mtk_cfg_mgmt_frame_register,
++	.update_mgmt_frame_registrations =
++		mtk_cfg_update_mgmt_frame_registrations,
+ 
+ #ifdef CONFIG_NL80211_TESTMODE
+ 	.testmode_cmd = mtk_cfg_testmode_cmd,
+@@ -1679,7 +1680,7 @@
+ 	spin_lock_init(&prNetDevPrivate->napi_spinlock);
+ 	prNetDevPrivate->napi.dev = prDev;
+ 	netif_napi_add(prNetDevPrivate->napi.dev,
+-		&prNetDevPrivate->napi, kal_napi_poll, 64);
++		&prNetDevPrivate->napi, kal_napi_poll);
+ 	DBGLOG(INIT, INFO,
+ 		"GRO interface added successfully:%p\n", prDev);
+ #endif
+diff -ruN -x '*.o' -x '*.cmd' -x '*.ko' -x '*.mod' -x '*.mod.c' -x '.tmp*' -x Module.symvers -x modules.order -x '*.a' -x 'built-in*' /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_kal.c wlan/core/gen4m/os/linux/gl_kal.c
+--- /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_kal.c	2023-07-10 20:31:55.000000000 +0000
++++ wlan/core/gen4m/os/linux/gl_kal.c	2026-08-05 08:20:35.743323836 +0000
+@@ -76,7 +76,7 @@
+ #include "gl_kal.h"
+ #include "gl_wext.h"
+ #include "precomp.h"
+-#include <stdarg.h>
++#include <linux/stdarg.h>
+ 
+ #if CFG_SUPPORT_AGPS_ASSIST
+ #include <net/netlink.h>
+@@ -1073,7 +1073,8 @@
+ 	if (CHECK_FOR_TIMEOUT(kalGetTimeTick(),
+ 		prNetDevPrivate->tmGROFlushTimeout,
+ 		prWifiVar->ucGROFlushTimeout)) {
+-		napi_gro_flush(&prNetDevPrivate->napi, false);
++		/* PORT 6.18: napi_gro_flush() khong con lo ra cho driver;
++		 * napi_complete_done() da tu flush GRO. */
+ 		DBGLOG_LIMITED(INIT, TRACE, "napi_gro_flush:%p\n", prDev);
+ 	}
+ 	GET_CURRENT_SYSTIME(&prNetDevPrivate->tmGROFlushTimeout);
+@@ -1283,7 +1284,7 @@
+ 	}
+ #endif
+ 	if (!in_interrupt())
+-		netif_rx_ni(prSkb);
++		netif_rx(prSkb);
+ 	else
+ 		netif_rx(prSkb);
+ 
+@@ -1510,7 +1511,7 @@
+ 				aisGetConnSettings(prAdapter, ucBssIndex);
+ 			if (eStatus == WLAN_STATUS_ROAM_OUT_FIND_BEST) {
+ #if KERNEL_VERSION(4, 12, 0) <= CFG80211_VERSION_CODE
+-				rRoamInfo.bss = bss;
++				rRoamInfo.links[0].bss = bss;
+ 				rRoamInfo.req_ie = prConnSettings->aucReqIe;
+ 				rRoamInfo.req_ie_len =
+ 					prConnSettings->u4ReqIeLength;
+@@ -6611,16 +6612,16 @@
+ }
+ 
+ #if 0
+-const struct file_operations rMetProcFops = {
+-	.write = kalMetWriteProcfs
++const struct proc_ops rMetProcFops = {
++	.proc_write = kalMetWriteProcfs
+ };
+ #endif
+-const struct file_operations rMetProcCtrlFops = {
+-	.write = kalMetCtrlWriteProcfs
++const struct proc_ops rMetProcCtrlFops = {
++	.proc_write = kalMetCtrlWriteProcfs
+ };
+ 
+-const struct file_operations rMetProcPortFops = {
+-	.write = kalMetPortWriteProcfs
++const struct proc_ops rMetProcPortFops = {
++	.proc_write = kalMetPortWriteProcfs
+ };
+ 
+ int kalMetInitProcfs(IN struct GLUE_INFO *prGlueInfo)
+@@ -7666,9 +7667,9 @@
+ 		if (ndev) {
+ 			pos += kalSnprintf(pos, end - pos, "[%lu:%lu:%lu:%lu]",
+ 				ndev->stats.tx_dropped,
+-				atomic_long_read(&ndev->tx_dropped),
++				0UL, /* PORT: ndev->tx_dropped -> core_stats */
+ 				ndev->stats.rx_dropped,
+-				atomic_long_read(&ndev->rx_dropped));
++				0UL); /* PORT: ndev->rx_dropped -> core_stats */
+ 		}
+ 	}
+ 
+@@ -7929,7 +7930,10 @@
+ /* mimic store_rps_map as net-sysfs.c does */
+ int wlan_set_rps_map(struct netdev_rx_queue *queue, unsigned long rps_value)
+ {
+-#if KERNEL_VERSION(4, 14, 0) <= CFG80211_VERSION_CODE
++/* PORT 6.18: struct rps_map / RPS_MAP_SIZE / rps_needed la noi bo cua net/core
++ * (net/core/dev.h), khong con lo ra cho driver. RPS chi la toi uu hieu nang,
++ * khong anh huong chuc nang WiFi -> vo hieu hoa. */
++#if 0
+ 	struct rps_map *old_map, *map;
+ 	cpumask_var_t mask;
+ 	int cpu, i;
+@@ -7994,8 +7998,9 @@
+ 	for (i = 0; i < BSS_DEFAULT_NUM; i++) {
+ 		dev = wlanGetNetDev(glue, i);
+ 		if (dev) {
+-			for (j = 0; j < dev->real_num_rx_queues; ++j)
+-				wlan_set_rps_map(&dev->_rx[j], value);
++			/* PORT 6.18: dev->_rx[] / struct netdev_rx_queue la noi bo
++			 * cua net/core, driver khong dat RPS map duoc nua. */
++			(void)j;
+ 		}
+ 	}
+ }
+@@ -8026,7 +8031,7 @@
+ 				       wlan_fb_notifier_priv_data;
+ 
+ 	/* If we aren't interested in this event, skip it immediately ... */
+-	if ((event != FB_EVENT_BLANK) || !prGlueInfo)
++	if ((event != 0xFFFFFFFFUL /* PORT: FB_EVENT_BLANK khong con -> notifier vo hieu */) || !prGlueInfo)
+ 		return 0;
+ 
+ 	if (kalHaltTryLock())
+@@ -8127,7 +8132,7 @@
+ 	DBGLOG(REQ, STATE, "DFS channel switch to %d\n", ucChannelNum);
+ 
+ 	cfg80211_chandef_create(&chandef, prChannel, rChannelType);
+-	cfg80211_ch_switch_notify(prGlueInfo->prDevHandler, &chandef);
++	cfg80211_ch_switch_notify(prGlueInfo->prDevHandler, &chandef, 0);
+ }
+ #endif
+ 
+@@ -8746,5 +8751,5 @@
+ }
+ 
+ #if KERNEL_VERSION(5, 4, 0) <= CFG80211_VERSION_CODE
+-MODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);
++MODULE_IMPORT_NS("VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver");
+ #endif
+diff -ruN -x '*.o' -x '*.cmd' -x '*.ko' -x '*.mod' -x '*.mod.c' -x '.tmp*' -x Module.symvers -x modules.order -x '*.a' -x 'built-in*' /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_p2p.c wlan/core/gen4m/os/linux/gl_p2p.c
+--- /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_p2p.c	2023-07-10 20:31:55.000000000 +0000
++++ wlan/core/gen4m/os/linux/gl_p2p.c	2026-08-05 08:13:25.903978523 +0000
+@@ -555,7 +555,7 @@
+ 	spin_lock_init(&prNetDevPrivate->napi_spinlock);
+ 	prNetDevPrivate->napi.dev = prDev;
+ 	netif_napi_add(prNetDevPrivate->napi.dev,
+-		&prNetDevPrivate->napi, p2p_napi_poll, 64);
++		&prNetDevPrivate->napi, p2p_napi_poll);
+ 	DBGLOG(INIT, TRACE,
+ 		"GRO interface added successfully:%p\n", prDev);
+ #endif
+diff -ruN -x '*.o' -x '*.cmd' -x '*.ko' -x '*.mod' -x '*.mod.c' -x '.tmp*' -x Module.symvers -x modules.order -x '*.a' -x 'built-in*' /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_p2p_kal.c wlan/core/gen4m/os/linux/gl_p2p_kal.c
+--- /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_p2p_kal.c	2023-07-10 20:31:55.000000000 +0000
++++ wlan/core/gen4m/os/linux/gl_p2p_kal.c	2026-08-05 08:13:25.921978790 +0000
+@@ -1664,7 +1664,7 @@
+ 		/* cac start disable for next cac slot
+ 		 * if enable in dfs channel
+ 		 */
+-		prGlueInfo->prP2PInfo[ucRoleIndex]->prWdev->cac_started = FALSE;
++		prGlueInfo->prP2PInfo[ucRoleIndex]->prWdev->links[0].cac_started = FALSE;
+ 		DBGLOG(INIT, INFO,
+ 			"kalP2PRddDetectUpdate: Update to OS\n");
+ 		cfg80211_radar_event(
+@@ -1717,7 +1717,7 @@
+ 		cfg80211_cac_event(
+ 			prGlueInfo->prP2PInfo[ucRoleIndex]->prDevHandler,
+ 			prGlueInfo->prP2PInfo[ucRoleIndex]->chandef,
+-			NL80211_RADAR_CAC_FINISHED, GFP_KERNEL);
++			NL80211_RADAR_CAC_FINISHED, GFP_KERNEL, 0);
+ #else
+ 		cfg80211_cac_event(
+ 			prGlueInfo->prP2PInfo[ucRoleIndex]->prDevHandler,
+@@ -2339,5 +2339,5 @@
+ 	/* Ch notify */
+ 	cfg80211_ch_switch_notify(
+ 		prP2PInfo->prDevHandler,
+-		prP2PInfo->chandef);
++		prP2PInfo->chandef, 0);
+ }
+diff -ruN -x '*.o' -x '*.cmd' -x '*.ko' -x '*.mod' -x '*.mod.c' -x '.tmp*' -x Module.symvers -x modules.order -x '*.a' -x 'built-in*' /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_proc.c wlan/core/gen4m/os/linux/gl_proc.c
+--- /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_proc.c	2023-07-10 20:31:55.000000000 +0000
++++ wlan/core/gen4m/os/linux/gl_proc.c	2026-08-05 08:10:58.293789851 +0000
+@@ -595,33 +595,29 @@
+ 	return count;
+ }
+ 
+-static const struct file_operations dbglevel_ops = {
+-	.owner = THIS_MODULE,
+-	.read = procDbgLevelRead,
+-	.write = procDbgLevelWrite,
++static const struct proc_ops dbglevel_ops = {
++	.proc_read = procDbgLevelRead,
++	.proc_write = procDbgLevelWrite,
+ };
+ 
+ #if WLAN_INCLUDE_PROC
+ #if	CFG_SUPPORT_EASY_DEBUG
+ 
+-static const struct file_operations efusedump_ops = {
+-	.owner = THIS_MODULE,
+-	.open = procEfuseDumpOpen,
+-	.read = seq_read,
+-	.llseek = seq_lseek,
+-	.release = seq_release,
++static const struct proc_ops efusedump_ops = {
++	.proc_open = procEfuseDumpOpen,
++	.proc_read = seq_read,
++	.proc_lseek = seq_lseek,
++	.proc_release = seq_release,
+ };
+ 
+-static const struct file_operations drivercmd_ops = {
+-	.owner = THIS_MODULE,
+-	.read = procDriverCmdRead,
+-	.write = procDriverCmdWrite,
++static const struct proc_ops drivercmd_ops = {
++	.proc_read = procDriverCmdRead,
++	.proc_write = procDriverCmdWrite,
+ };
+ 
+-static const struct file_operations cfg_ops = {
+-	.owner = THIS_MODULE,
+-	.read = procCfgRead,
+-	.write = procCfgWrite,
++static const struct proc_ops cfg_ops = {
++	.proc_read = procCfgRead,
++	.proc_write = procCfgWrite,
+ };
+ #endif
+ #endif
+@@ -757,10 +753,9 @@
+ 
+ }				/* end of procMCRWrite() */
+ 
+-static const struct file_operations mcr_ops = {
+-	.owner = THIS_MODULE,
+-	.read = procMCRRead,
+-	.write = procMCRWrite,
++static const struct proc_ops mcr_ops = {
++	.proc_read = procMCRRead,
++	.proc_write = procMCRWrite,
+ };
+ 
+ #if CFG_SUPPORT_SET_CAM_BY_PROC
+@@ -832,9 +827,8 @@
+ 	return count;
+ }
+ 
+-static const struct file_operations proc_set_cam_ops = {
+-	.owner = THIS_MODULE,
+-	.write = procSetCamCfgWrite,
++static const struct proc_ops proc_set_cam_ops = {
++	.proc_write = procSetCamCfgWrite,
+ };
+ #endif /*CFG_SUPPORT_SET_CAM_BY_PROC */
+ 
+@@ -966,10 +960,9 @@
+ 	return count;
+ }
+ 
+-static const struct file_operations proc_pkt_delay_dbg_ops = {
+-	.owner = THIS_MODULE,
+-	.read = procPktDelayDbgCfgRead,
+-	.write = procPktDelayDbgCfgWrite,
++static const struct proc_ops proc_pkt_delay_dbg_ops = {
++	.proc_read = procPktDelayDbgCfgRead,
++	.proc_write = procPktDelayDbgCfgWrite,
+ };
+ 
+ #if CFG_SUPPORT_DEBUG_FS
+@@ -1038,10 +1031,9 @@
+ 	return count;
+ }
+ 
+-static const struct file_operations roam_ops = {
+-	.owner = THIS_MODULE,
+-	.read = procRoamRead,
+-	.write = procRoamWrite,
++static const struct proc_ops roam_ops = {
++	.proc_read = procRoamRead,
++	.proc_write = procRoamWrite,
+ };
+ #endif
+ 
+@@ -1101,10 +1093,9 @@
+ 	return count;
+ }
+ 
+-static const struct file_operations country_ops = {
+-	.owner = THIS_MODULE,
+-	.read = procCountryRead,
+-	.write = procCountryWrite,
++static const struct proc_ops country_ops = {
++	.proc_read = procCountryRead,
++	.proc_write = procCountryWrite,
+ };
+ 
+ static ssize_t procAutoPerfCfgRead(struct file *filp, char __user *buf,
+@@ -1190,10 +1181,9 @@
+ 	return -EFAULT;
+ }
+ 
+-static const struct file_operations auto_perf_ops = {
+-	.owner = THIS_MODULE,
+-	.read = procAutoPerfCfgRead,
+-	.write = procAutoPerfCfgWrite,
++static const struct proc_ops auto_perf_ops = {
++	.proc_read = procAutoPerfCfgRead,
++	.proc_write = procAutoPerfCfgWrite,
+ };
+ 
+ #if (CFG_SUPPORT_PRE_ON_PHY_ACTION == 1)
+@@ -1260,10 +1250,9 @@
+ 	return count;
+ }
+ 
+-static const struct file_operations cal_result_ops = {
+-	.owner = THIS_MODULE,
+-	.read = procCalResultRead,
+-	.write = procCalResultWrite,
++static const struct proc_ops cal_result_ops = {
++	.proc_read = procCalResultRead,
++	.proc_write = procCalResultWrite,
+ };
+ #endif /*(CFG_SUPPORT_PRE_ON_PHY_ACTION == 1)*/
+ 
+@@ -1804,10 +1793,9 @@
+ 	return count;
+ }
+ 
+-static const struct file_operations fwcfg_ops = {
+-	.owner = THIS_MODULE,
+-	.read = cfgRead,
+-	.write = cfgWrite,
++static const struct proc_ops fwcfg_ops = {
++	.proc_read = cfgRead,
++	.proc_write = cfgWrite,
+ };
+ 
+ int32_t cfgRemoveProcEntry(void)
+diff -ruN -x '*.o' -x '*.cmd' -x '*.ko' -x '*.mod' -x '*.mod.c' -x '.tmp*' -x Module.symvers -x modules.order -x '*.a' -x 'built-in*' /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/hif/axi/axi.c wlan/core/gen4m/os/linux/hif/axi/axi.c
+--- /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/hif/axi/axi.c	2023-07-10 20:31:55.000000000 +0000
++++ wlan/core/gen4m/os/linux/hif/axi/axi.c	2026-08-05 08:21:12.250861479 +0000
+@@ -804,7 +804,7 @@
+ 	return ret;
+ }
+ 
+-static int mtk_axi_remove(IN struct platform_device *pdev)
++static void mtk_axi_remove(IN struct platform_device *pdev)
+ {
+ 	axiCsrIounmap(pdev);
+ 
+@@ -822,7 +822,7 @@
+ 	hifAxiRemove();
+ #endif
+ 	platform_set_drvdata(pdev, NULL);
+-	return 0;
++	return; /* PORT: .remove tra ve void tu v6.11 */
+ }
+ 
+ static int mtk_axi_suspend(IN struct platform_device *pdev,
+diff -ruN -x '*.o' -x '*.cmd' -x '*.ko' -x '*.mod' -x '*.mod.c' -x '.tmp*' -x Module.symvers -x modules.order -x '*.a' -x 'built-in*' /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/hif/common/kal_pdma.c wlan/core/gen4m/os/linux/hif/common/kal_pdma.c
+--- /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/hif/common/kal_pdma.c	2023-07-10 20:31:55.000000000 +0000
++++ wlan/core/gen4m/os/linux/hif/common/kal_pdma.c	2026-08-05 08:20:35.746323880 +0000
+@@ -739,8 +739,8 @@
+ 	return fgRet;
+ }
+ 
+-static int kalAmsduTxDCmp(void *prPriv, struct list_head *prList1,
+-			  struct list_head *prList2)
++static int kalAmsduTxDCmp(void *prPriv, const struct list_head *prList1,
++			  const struct list_head *prList2)
+ {
+ 	struct TX_DATA_REQ *prTxReq1, *prTxReq2;
+ 	struct sk_buff *prSkb1, *prSkb2;
+diff -ruN -x '*.o' -x '*.cmd' -x '*.ko' -x '*.mod' -x '*.mod.c' -x '.tmp*' -x Module.symvers -x modules.order -x '*.a' -x 'built-in*' /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/include/gl_cfg80211.h wlan/core/gen4m/os/linux/include/gl_cfg80211.h
+--- /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/include/gl_cfg80211.h	2023-07-10 20:31:55.000000000 +0000
++++ wlan/core/gen4m/os/linux/include/gl_cfg80211.h	2026-08-05 08:16:25.048627121 +0000
+@@ -517,22 +517,22 @@
+ 			 struct vif_params *params);
+ #endif
+ int mtk_cfg_add_key(struct wiphy *wiphy,
+-		    struct net_device *ndev, u8 key_index,
++		    struct net_device *ndev, int link_id, u8 key_index,
+ 		    bool pairwise, const u8 *mac_addr,
+ 		    struct key_params *params);
+ int mtk_cfg_get_key(struct wiphy *wiphy,
+-		    struct net_device *ndev, u8 key_index,
++		    struct net_device *ndev, int link_id, u8 key_index,
+ 		    bool pairwise, const u8 *mac_addr, void *cookie,
+ 		    void (*callback)(void *cookie, struct key_params *));
+ int mtk_cfg_del_key(struct wiphy *wiphy,
+-		    struct net_device *ndev, u8 key_index,
++		    struct net_device *ndev, int link_id, u8 key_index,
+ 		    bool pairwise, const u8 *mac_addr);
+ int mtk_cfg_set_default_key(struct wiphy *wiphy,
+ 			    struct net_device *ndev,
+-			    u8 key_index, bool unicast, bool multicast);
++			    int link_id, u8 key_index, bool unicast, bool multicast);
+ 
+ int mtk_cfg_set_default_mgmt_key(struct wiphy *wiphy,
+-		struct net_device *ndev, u8 key_index);
++		struct net_device *ndev, int link_id, u8 key_index);
+ 
+ #if KERNEL_VERSION(3, 16, 0) <= CFG80211_VERSION_CODE
+ int mtk_cfg_get_station(struct wiphy *wiphy,
+@@ -575,14 +575,14 @@
+ #if KERNEL_VERSION(3, 18, 0) <= CFG80211_VERSION_CODE
+ int mtk_cfg_tdls_mgmt(struct wiphy *wiphy,
+ 		      struct net_device *ndev,
+-		      const u8 *peer, u8 action_code, u8 dialog_token,
++		      const u8 *peer, int link_id, u8 action_code, u8 dialog_token,
+ 		      u16 status_code,
+ 		      u32 peer_capability, bool initiator, const u8 *buf,
+ 		      size_t len);
+ #elif KERNEL_VERSION(3, 16, 0) <= CFG80211_VERSION_CODE
+ int mtk_cfg_tdls_mgmt(struct wiphy *wiphy,
+ 		      struct net_device *ndev,
+-		      const u8 *peer, u8 action_code, u8 dialog_token,
++		      const u8 *peer, int link_id, u8 action_code, u8 dialog_token,
+ 		      u16 status_code,
+ 		      u32 peer_capability, const u8 *buf, size_t len);
+ #else
+@@ -687,6 +687,9 @@
+ 		    bool dont_wait_for_ack,
+ 		    u64 *cookie);
+ #endif
++void mtk_cfg_update_mgmt_frame_registrations(struct wiphy *wiphy,
++				 struct wireless_dev *wdev,
++				 struct mgmt_frame_regs *upd);
+ void mtk_cfg_mgmt_frame_register(struct wiphy *wiphy,
+ 				 struct wireless_dev *wdev,
+ 				 u16 frame_type, bool reg);
+@@ -707,7 +710,7 @@
+ int mtk_cfg_start_radar_detection(struct wiphy *wiphy,
+ 				  struct net_device *dev,
+ 				  struct cfg80211_chan_def *chandef,
+-				  unsigned int cac_time_ms);
++				  u32 cac_time_ms, int link_id);
+ #else
+ int mtk_cfg_start_radar_detection(struct wiphy *wiphy,
+ 				  struct net_device *dev,
+@@ -741,21 +744,21 @@
+ 		     struct cfg80211_ap_settings *settings);
+ int mtk_cfg_change_beacon(struct wiphy *wiphy,
+ 			  struct net_device *dev,
+-			  struct cfg80211_beacon_data *info);
++			  struct cfg80211_ap_update *info);
+ int mtk_cfg_stop_ap(struct wiphy *wiphy,
+-		    struct net_device *dev);
++		    struct net_device *dev, unsigned int link_id);
+ int mtk_cfg_set_wiphy_params(struct wiphy *wiphy,
+-			     u32 changed);
++			     int radio_idx, u32 changed);
+ int mtk_cfg_set_bitrate_mask(struct wiphy *wiphy,
+ 			     struct net_device *dev,
+-			     const u8 *peer,
++			     unsigned int link_id, const u8 *peer,
+ 			     const struct cfg80211_bitrate_mask *mask);
+ int mtk_cfg_set_txpower(struct wiphy *wiphy,
+ 			struct wireless_dev *wdev,
+-			enum nl80211_tx_power_setting type, int mbm);
++			int radio_idx, enum nl80211_tx_power_setting type, int mbm);
+ int mtk_cfg_get_txpower(struct wiphy *wiphy,
+ 			struct wireless_dev *wdev,
+-			int *dbm);
++			int radio_idx, unsigned int link_id, int *dbm);
+ #endif /* (CFG_ENABLE_WIFI_DIRECT_CFG_80211 != 0) */
+ 
+ #endif	/* CFG_ENABLE_UNIFY_WIPHY */
+diff -ruN -x '*.o' -x '*.cmd' -x '*.ko' -x '*.mod' -x '*.mod.c' -x '.tmp*' -x Module.symvers -x modules.order -x '*.a' -x 'built-in*' /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/include/gl_kal.h wlan/core/gen4m/os/linux/include/gl_kal.h
+--- /home/ctdadmin/ksrc/android_kernel_xiaomi_mt6768-210ab80b747a65c0a47c0ac59f117e6201fe2374//drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/include/gl_kal.h	2023-07-10 20:31:55.000000000 +0000
++++ wlan/core/gen4m/os/linux/include/gl_kal.h	2026-08-05 08:22:42.845195057 +0000
+@@ -1001,7 +1001,9 @@
+ #define JIFFIES_TO_MSEC(_jiffie)    jiffies_to_msecs(_jiffie)
+ 
+ #if KERNEL_VERSION(5, 4, 0) <= LINUX_VERSION_CODE
++#undef do_gettimeofday   /* PORT: de dinh nghia cua gen4m thang lop compat */
+ #define do_gettimeofday(_tv) kal_do_gettimeofday(_tv)
++#undef get_ds
+ #define get_ds() KERNEL_DS
+ #define kal_access_ok(type, addr, size) access_ok(addr, size)
+ #else

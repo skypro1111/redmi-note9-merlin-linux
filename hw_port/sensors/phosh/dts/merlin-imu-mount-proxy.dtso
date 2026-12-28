@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Redmi Note 9 (merlin): accelerometer mount matrix in the sense iio-sensor-proxy uses.
+ *
+ * ALTERNATIVE to udev/81-merlin-sensors.rules, not needed when that rule is installed (the udev
+ * property wins over this). Apply after ../../out/merlin-imu-icm40607.dtbo: it only replaces the
+ * mount-matrix of /soc/spi@11010000/imu@0.
+ *
+ * Same mounting as the matrix of merlin-imu-icm426xx.dtso (stock firmware direction 3:
+ * Xdev = -chipY, Ydev = +chipX, Zdev = +chipZ, a frame with Y towards the top edge and +g on the
+ * axis that points up, as Documentation/devicetree/bindings/iio/mount-matrix.txt describes it),
+ * turned by 180 degrees about Z, because the daemon calls "normal" the pose where Y reads -g
+ * (iio-sensor-proxy 3.7 src/orientation.c:142-163, tests/integration-test.py:351,394).
+ * The driver shows it as the sysfs file mount_matrix of both IIO devices (IIO_SHARED_BY_ALL,
+ * inv_icm42600_accel.c:170, inv_icm42600_gyro.c:60), so the gyroscope's matrix changes with it.
+ */
+/dts-v1/;
+/plugin/;
+
+&spi1 {
+	imu@0 {
+		mount-matrix = "0", "1", "0",
+			       "-1", "0", "0",
+			       "0", "0", "1";
+	};
+};

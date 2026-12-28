@@ -1,0 +1,166 @@
+--- ../ref/mainline/dw9719.c	2026-12-12 01:34:43
++++ vcm/dw9719.c	2026-12-12 01:36:02
+@@ -2,6 +2,20 @@
+ // Copyright (c) 2012 Intel Corporation
+ 
+ /*
++ * Copy of mainline drivers/media/i2c/dw9719.c (next-20261203) for the focus
++ * coil of the Redmi Note 9 (merlin) main camera, a DW9800W on i2c2 at 0x0c,
++ * built out of tree because CONFIG_VIDEO_DW9719 is off in the running kernel.
++ * Changes against mainline (dw9719.diff next to this file), all for the
++ * "this I2C controller reports no NACK, and a transfer to a chip that does
++ * not answer can leave i2c2 dead until reboot" situation of this phone:
++ *  - optional second supply "vio" (the 1.8 V I/O rail of the camera bus),
++ *    enabled before and released after "vdd";
++ *  - 5 ms between enabling the supplies and the first transfer (vendor
++ *    main_lens.c:356), where mainline sends at once;
++ *  - DW9800K has no ID register: at probe the mode and prescale registers
++ *    are read back and compared with what was written, and the values are
++ *    logged. A mismatch fails the probe unless verify=0.
++ *
+  * Based on linux/modules/camera/drivers/media/i2c/imx/dw9719.c from:
+  * https://github.com/ZenfoneArea/android_kernel_asus_zenfone5 and
+  * latte-l-oss/drivers/external_drivers/camera/drivers/media/i2c/micam/dw9761.c
+@@ -10,6 +24,7 @@
+ 
+ #include <linux/delay.h>
+ #include <linux/i2c.h>
++#include <linux/module.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/regulator/consumer.h>
+ #include <linux/types.h>
+@@ -72,6 +87,13 @@
+ #define DW9800K_MODE_SAC_SHIFT		6
+ #define DW9800K_DEFAULT_VCM_FREQ		0x10
+ 
++#define DW9719_POWER_ON_DELAY_US	5000
++
++static bool verify = true;
++module_param(verify, bool, 0444);
++MODULE_PARM_DESC(verify,
++		 "DW9800K: fail the probe when the registers do not read back as written (default 1)");
++
+ #define to_dw9719_device(x) container_of(x, struct dw9719_device, sd)
+ 
+ enum dw9719_model {
+@@ -86,6 +108,7 @@
+ 	struct device *dev;
+ 	struct regmap *regmap;
+ 	struct regulator *regulator;
++	struct regulator *vio;
+ 	enum dw9719_model model;
+ 	u32 mode_low_bits;
+ 	u32 sac_mode;
+@@ -97,6 +120,16 @@
+ 	} ctrls;
+ };
+ 
++static int dw9719_supplies_off(struct dw9719_device *dw9719)
++{
++	int ret = regulator_disable(dw9719->regulator);
++
++	if (dw9719->vio)
++		regulator_disable(dw9719->vio);
++
++	return ret;
++}
++
+ static int dw9719_power_down(struct dw9719_device *dw9719)
+ {
+ 	u32 reg_pwr = dw9719->model == DW9718S ? DW9718S_PD : DW9719_CONTROL;
+@@ -107,7 +140,46 @@
+ 	 */
+ 	if (cci_write(dw9719->regmap, reg_pwr, DW9719_SHUTDOWN, NULL))
+ 		dev_err(dw9719->dev, "Error writing to power register\n");
+-	return regulator_disable(dw9719->regulator);
++	return dw9719_supplies_off(dw9719);
++}
++
++/*
++ * DW9800K: no ID register. Read back the two configuration registers just
++ * written and the position (vendor DW9800WAF.c:80-85 reads 0x03 and 0x04).
++ * On this controller a chip that is not there returns invented bytes, so a
++ * wrong value here means "no DW9800 at this address".
++ */
++static int dw9719_dw9800k_verify(struct dw9719_device *dw9719)
++{
++	u32 want_mode = (dw9719->sac_mode << DW9800K_MODE_SAC_SHIFT) & 0xff;
++	u64 ctrl = 0, mode = 0, freq = 0, pos_h = 0, pos_l = 0;
++	int ret = 0;
++
++	cci_read(dw9719->regmap, DW9719_CONTROL, &ctrl, &ret);
++	cci_read(dw9719->regmap, DW9719_MODE, &mode, &ret);
++	cci_read(dw9719->regmap, DW9719_VCM_FREQ, &freq, &ret);
++	cci_read(dw9719->regmap, CCI_REG8(3), &pos_h, &ret);
++	cci_read(dw9719->regmap, CCI_REG8(4), &pos_l, &ret);
++	if (ret) {
++		dev_err(dw9719->dev, "read-back failed: %d\n", ret);
++		return ret;
++	}
++
++	dev_info(dw9719->dev,
++		 "read back: control 0x%02llx, mode 0x%02llx (written 0x%02x), prescale 0x%02llx (written 0x%02x), position %llu\n",
++		 ctrl, mode, want_mode, freq, dw9719->vcm_freq & 0xff,
++		 (pos_h << 8) | pos_l);
++
++	if (mode == want_mode && freq == (dw9719->vcm_freq & 0xff))
++		return 0;
++
++	if (!verify) {
++		dev_warn(dw9719->dev, "registers do not read back as written (verify=0: ignored)\n");
++		return 0;
++	}
++
++	dev_err(dw9719->dev, "registers do not read back as written: no DW9800 here\n");
++	return -ENODEV;
+ }
+ 
+ static int dw9719_power_up(struct dw9719_device *dw9719, bool detect)
+@@ -117,9 +189,21 @@
+ 	int ret;
+ 	int err;
+ 
+-	ret = regulator_enable(dw9719->regulator);
+-	if (ret)
++	if (dw9719->vio) {
++		ret = regulator_enable(dw9719->vio);
++		if (ret)
++			return ret;
++	}
++
++	ret = regulator_enable(dw9719->regulator);
++	if (ret) {
++		if (dw9719->vio)
++			regulator_disable(dw9719->vio);
+ 		return ret;
++	}
++
++	/* No transfer before the chip is up (vendor: 5 ms after the enable) */
++	usleep_range(DW9719_POWER_ON_DELAY_US, DW9719_POWER_ON_DELAY_US + 500);
+ 
+ 	/*
+ 	 * Need 100us to transition from SHUTDOWN to STANDBY.
+@@ -193,6 +277,8 @@
+ 		cci_write(dw9719->regmap, DW9719_MODE,
+ 			  dw9719->sac_mode << DW9800K_MODE_SAC_SHIFT, &ret);
+ 		cci_write(dw9719->regmap, DW9719_VCM_FREQ, dw9719->vcm_freq, &ret);
++		if (!ret && detect)
++			ret = dw9719_dw9800k_verify(dw9719);
+ 		break;
+ 	case DW9718S:
+ 		/* Datasheet says [OCP/UVLO] should be disabled below 2.5V */
+@@ -372,6 +458,14 @@
+ 		return dev_err_probe(&client->dev, PTR_ERR(dw9719->regulator),
+ 				     "getting regulator\n");
+ 
++	dw9719->vio = devm_regulator_get_optional(&client->dev, "vio");
++	if (IS_ERR(dw9719->vio)) {
++		if (PTR_ERR(dw9719->vio) != -ENODEV)
++			return dev_err_probe(&client->dev, PTR_ERR(dw9719->vio),
++					     "getting the vio regulator\n");
++		dw9719->vio = NULL;
++	}
++
+ 	v4l2_i2c_subdev_init(&dw9719->sd, client, &dw9719_ops);
+ 	dw9719->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
+ 	dw9719->sd.internal_ops = &dw9719_internal_ops;

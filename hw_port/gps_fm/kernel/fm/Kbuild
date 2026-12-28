@@ -1,0 +1,11 @@
+# fmradio_drv.ko: /dev/fm, the FM receiver of the MT6631 behind the SoC's connsys block.
+# What the vendor fmradio/Makefile builds for merlin (connectivity/Makefile lines 72-76:
+# CFG_FM_CHIP=mt6631, CFG_FM_CHIP_ID=6768; merlin_defconfig: CONFIG_MTK_FM_CHIP="MT6631_FM"):
+# the mt6631 chip code, the core and the WMT link (plat/legacy_wmt.c). dummy.o is left out.
+obj-m += fmradio_drv.o
+fmradio_drv-objs := chips/mt6631/pub/mt6631_fm_rds.o chips/mt6631/pub/mt6631_fm_lib.o \
+	core/fm_module.o core/fm_main.o core/fm_config.o core/fm_rds_parser.o core/fm_patch.o \
+	core/fm_utils.o core/fm_link.o core/fm_eint.o core/fm_cmd.o core/fm_reg_utils.o \
+	plat/legacy_wmt.o
+ccflags-y += -DMT6631_FM -DCFG_FM_CHIP_ID=0x6768 -DCFG_FM_CONNAC2=0
+ccflags-y += -I$(src)/inc -I$(src)/plat/inc -I$(src)/chips/mt6631/inc

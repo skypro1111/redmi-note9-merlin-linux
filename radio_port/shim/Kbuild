@@ -1,0 +1,2 @@
+obj-m += wifiport_shim.o
+wifiport_shim-y := shim_stub.o port_emimpu.o

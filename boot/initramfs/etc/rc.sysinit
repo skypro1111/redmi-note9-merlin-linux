@@ -1,0 +1,15 @@
+#!/bin/sh
+export PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+echo "merlin ramdisk: starting USB gadget (serial + network)" > /dev/kmsg
+usb-gadget > /tmp/usb-gadget.log 2>&1
+ip link set lo up
+# the USB link only: 172.16.42.1 here, the computer gets .2 by DHCP
+if ip link show usb0 > /dev/null 2>&1; then
+	ip addr add 172.16.42.1/24 dev usb0
+	ip link set usb0 up
+	udhcpd /etc/udhcpd.conf
+	# root without a password, so reachable over the USB cable only
+	telnetd -b 172.16.42.1 -l /bin/sh
+	dropbear -R -B -p 172.16.42.1:22 2> /tmp/dropbear.log
+fi
+echo "merlin ramdisk: ready. Radio bring-up: run radio-up" > /dev/kmsg

@@ -1,0 +1,13 @@
+[Unit]
+Description=Dim the display backlight (the kernel starts it at full brightness)
+After=multi-user.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# 0..2047. The console stays readable at 200. Change it at any time with:
+#   echo N > /sys/class/backlight/ktd3137-backlight/brightness
+ExecStart=/bin/sh -c 'echo 200 > /sys/class/backlight/ktd3137-backlight/brightness'
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Redmi Note 9 (merlin): the motion sensor on SPI1 is an InvenSense ICM-4x6xx, not a BMI160.
+ *
+ * Overlay for mt6768-xiaomi-merlin-*.dtb. It rewrites the existing node /soc/spi@11010000/imu@0
+ * (compatible, interrupt trigger, mount matrix). Bus, chip select, pins, supplies and the 4 MHz
+ * limit of the base tree stay. Driver: mainline inv_icm42600 (out-of-tree build in
+ * hw_port/sensors/out/, the kernel has no CONFIG_INV_ICM42600_SPI).
+ *
+ * IMU_COMPAT is set by scripts/build.sh, one .dtbo per chip. The driver only prints a line when
+ * WHO_AM_I differs from the compatible, so icm42605 serves every chip of the family that has the
+ * same ranges; ICM-42686 (0x44) needs its own compatible because its ranges are doubled.
+ *
+ * This phone has an ICM-40607 (WHO_AM_I 0x38, read 2026-12-12): use merlin-imu-icm40607.dtbo,
+ * compatible "invensense,icm40607", "invensense,icm42605", with the driver variant of
+ * hw_port/sensors/driver/inv_icm42600 (patches/0003). The unmodified mainline driver binds through
+ * the fallback but its gyroscope data is wrong (NOTES.md 11).
+ *
+ * Sources (see NOTES.md section 2):
+ *  - pins GPIO85..88 = SPI1_A (same pads as SCP_SPI1, which stock uses): merlin.dws gpio85..88
+ *    def_mode 2; stock firmware table: SPI bus 1.
+ *  - interrupt GPIO2, INT1, active high, push-pull, pulsed: merlin.dws gpio2 GPIO_GYRO_EINT_PIN,
+ *    stock firmware eint_num 2, INT_CONFIG = 0x0b and INT_SOURCE0 |= 0x06.
+ *  - mount matrix: stock firmware direction 3 for "icm4x6xx" = sign {1,-1,1}, map {1,0,2}, used as
+ *    out[map[i]] = sign[i] * raw[i]:  X = -chipY, Y = +chipX, Z = +chipZ.
+ */
+/dts-v1/;
+/plugin/;
+
+#include <dt-bindings/interrupt-controller/irq.h>
+
+#ifndef IMU_COMPAT
+#define IMU_COMPAT "invensense,icm42605"
+#endif
+
+&spi1 {
+	imu@0 {
+		compatible = IMU_COMPAT;
+		interrupts = <2 IRQ_TYPE_EDGE_RISING>;
+		interrupt-names = "INT1";
+		mount-matrix = "0", "-1", "0",
+			       "1", "0", "0",
+			       "0", "0", "1";
+	};
+};

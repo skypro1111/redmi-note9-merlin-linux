@@ -1,0 +1,2 @@
+# The root filesystem lives in the phone's userdata partition; it is grown to the partition size on first boot.
+PARTLABEL=userdata  /  ext4  rw,noatime,x-systemd.growfs  0  1

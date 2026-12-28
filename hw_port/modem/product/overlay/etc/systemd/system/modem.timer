@@ -1,0 +1,9 @@
+[Unit]
+Description=Start the modem 150 s after boot (after boot-confirm, the cameras and hw-up)
+
+[Timer]
+OnBootSec=150s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

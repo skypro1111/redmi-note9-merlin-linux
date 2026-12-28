@@ -1,0 +1,1 @@
+ACTION=="change", SUBSYSTEM=="power_supply", KERNEL=="smb1351-usb", RUN+="/bin/sh -c 'echo 4100000 > /sys/class/power_supply/smb1351-usb/constant_charge_voltage'"

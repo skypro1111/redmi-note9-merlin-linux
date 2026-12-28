@@ -1,0 +1,12 @@
+[Unit]
+Description=USB gadget: serial console and network for rescue access
+DefaultDependencies=no
+After=sys-kernel-config.mount systemd-modules-load.service
+Requires=sys-kernel-config.mount
+Before=network-pre.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/usb-gadget
+[Install]
+WantedBy=sysinit.target

@@ -1,0 +1,8 @@
+[Unit]
+Description=Load the camera drivers (after the boot has been confirmed)
+After=connsys.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/camera-up

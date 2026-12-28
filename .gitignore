@@ -1,0 +1,47 @@
+# Build outputs, images & binaries
+out/
+build/
+logs/
+captures/
+stock_dumps/
+dumps_mainline/
+test_runs/
+vendor_files/
+audio_files/
+vendor_files_ccci/
+*.img
+*.bin
+*.dtb
+*.dtbo
+*.bundle
+*.cpio*
+*.tar
+*.tar.gz
+*.tar.xz
+*.tar.zst
+*.zip
+*.ko
+*.ko.gz
+*.o
+*.so
+*.so.*
+*.a
+*.mod
+*.mod.c
+*.cmd
+modules.order
+Module.symvers
+
+# Secrets & personal credentials (NEVER commit!)
+boot/rootfs/secrets/
+*.pem
+*.key
+authorized_keys
+root_password.txt
+
+# OS / editor noise
+.DS_Store
+__pycache__/
+*.pyc
+*.bak
+*.log

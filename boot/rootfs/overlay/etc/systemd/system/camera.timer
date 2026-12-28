@@ -1,0 +1,9 @@
+[Unit]
+Description=Load the camera drivers 75 s after boot (boot-confirm runs at 40 s)
+
+[Timer]
+OnBootSec=75s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

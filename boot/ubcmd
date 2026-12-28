@@ -1,0 +1,9 @@
+#!/bin/bash
+# run one U-Boot command through fastboot and print its console output (the read drains the buffer)
+fastboot oem run:"$*" >/dev/null 2>&1; rc=$?
+fastboot oem console 2>&1 | python3 -c '
+import sys,re
+t=sys.stdin.read().split("\n")
+s="".join(l[13:] for l in t if l.startswith("(bootloader) "))
+print(re.sub(r"\x1b\[[0-9;]*[A-Za-z]","",s).replace("\r","\n").strip())'
+echo "[rc=$rc]"

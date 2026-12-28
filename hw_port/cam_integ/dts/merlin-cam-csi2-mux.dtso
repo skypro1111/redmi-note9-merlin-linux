@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+/*
+ * Xiaomi Redmi Note 9 (merlin): front (OV13B10) and rear ultrawide (S5K4H7)
+ * cameras on the one CSI2 port, selectable without a reboot.
+ *
+ * The two sensors reach the SoC through an analog MIPI switch (GPIO3 = enable,
+ * active low; GPIO4 = select, low = front, high = ultrawide) and share the
+ * clock pin GPIO108 (CMMCLK2). Sources: ../NOTES.md section 2.
+ *
+ * Model: a "video-mux" (drivers/media/platform/video-mux.c, CONFIG_VIDEO_MUX=y)
+ * with a "gpio-mux" (CONFIG_MUX_GPIO=y) on GPIO4 between both sensors and
+ * seninf port 2:
+ *
+ *   ov13b10_merlin 4-0036 :0 --> 0: csi2-mux :2 --> 2: 1a040000.csi (seninf)
+ *   s5k4h7 2-002d         :0 --> 1:
+ *
+ * The mux node also owns the clock pin, so the pin carries CMMCLK2 from boot
+ * on (the video-mux driver is built in and its pins are set when the device
+ * is created), whichever sensor driver is loaded first or at all.
+ *
+ * Applies on top of mainline_boot/out/...-connsys-lpreset-hw.dtb (the combined
+ * tree: camera overlay + main + ultrawide/macro + macro link), using its
+ * labels front_out, uw_out, seninf_in_front. An overlay cannot delete, so:
+ *  - the GPIO4 hog of the camera overlay is switched off with status =
+ *    "disabled" (gpiolib walks available child nodes only);
+ *  - the front sensor gets a new pin group without the clock pin.
+ * When the camera overlay itself is rewritten: delete the node
+ * cam-mipi-switch-sel-hog and pins-mclk of cam_front_pins there instead.
+ *
+ * NOT TESTED ON HARDWARE.
+ */
+
+/dts-v1/;
+/plugin/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/pinctrl/mediatek,mt6768-pinfunc.h>
+
+&{/} {
+	/* state 0 = GPIO4 low = front sensor, state 1 = GPIO4 high = ultrawide */
+	cam_csi2_sel: mux-controller-cam-csi2 {
+		compatible = "gpio-mux";
+		#mux-control-cells = <0>;
+		mux-gpios = <&pio 4 GPIO_ACTIVE_HIGH>;
+	};
+
+	/* The media entity takes the node name: "csi2-mux" */
+	csi2-mux {
+		compatible = "video-mux";
+		mux-controls = <&cam_csi2_sel>;
+		pinctrl-0 = <&cam_csi2_mclk_pins>;
+		pinctrl-names = "default";
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+
+			csi2_mux_in_front: endpoint {
+				remote-endpoint = <&front_out>;
+			};
+		};
+
+		port@1 {
+			reg = <1>;
+
+			csi2_mux_in_uw: endpoint {
+				remote-endpoint = <&uw_out>;
+			};
+		};
+
+		/* the highest port is the output */
+		port@2 {
+			reg = <2>;
+
+			csi2_mux_out: endpoint {
+				remote-endpoint = <&seninf_in_front>;
+			};
+		};
+	};
+};
+
+&front_out {
+	remote-endpoint = <&csi2_mux_in_front>;
+};
+
+&uw_out {
+	remote-endpoint = <&csi2_mux_in_uw>;
+};
+
+/* seninf port@2: lanes unchanged, the remote end is now the mux */
+&seninf_in_front {
+	remote-endpoint = <&csi2_mux_out>;
+};
+
+/* Front sensor: reset pin only, the clock pin belongs to the mux node */
+&{/soc/i2c@11011000/camera@36} {
+	pinctrl-0 = <&cam_front_rst_pins>;
+};
+
+/* GPIO4 is driven by the gpio-mux from now on */
+&{/soc/pinctrl@10005000/cam-mipi-switch-sel-hog} {
+	status = "disabled";
+};
+
+&pio {
+	cam_csi2_mclk_pins: cam-csi2-mclk-pins {
+		pins-mclk {
+			pinmux = <PINMUX_GPIO108__FUNC_CMMCLK2>;
+		};
+	};
+
+	cam_front_rst_pins: cam-front-rst-pins {
+		pins-rst {
+			pinmux = <PINMUX_GPIO109__FUNC_GPIO109>;
+		};
+	};
+};

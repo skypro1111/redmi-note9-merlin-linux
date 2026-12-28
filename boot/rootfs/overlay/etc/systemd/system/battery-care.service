@@ -1,0 +1,12 @@
+[Unit]
+Description=Battery care: lower the charger's float voltage for an always-plugged phone
+# The charger chip starts at 4.4 V and there is no fuel gauge driver yet. A phone that sits on a
+# charger for months ages its battery much faster at full voltage, so hold it at 4.1 V instead.
+ConditionPathExists=/sys/class/power_supply/smb1351-usb/constant_charge_voltage
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'echo 4100000 > /sys/class/power_supply/smb1351-usb/constant_charge_voltage'
+
+[Install]
+WantedBy=multi-user.target

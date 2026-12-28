@@ -1,0 +1,148 @@
+#!/bin/sh
+# GPS engine tests on the phone (Debian, root), in the order they should be run. The engine is
+# opengps-mtk (GPL-2.0-or-later, github.com/pminervini/opengps-mtk, commit c759ebd; untouched
+# copy in upstream/, the running copy in opengps/, the difference in merlin.patch). It was
+# written for another chip generation (MT6755 + MT6625L). For this phone the firmware image,
+# its header and the configuration words were read out of the phone's own libmnl.so (NOTES.md
+# section 12); whether the chip accepts them is still a question that only steps 1, 3 and 4
+# answer.
+#
+#   gps-engine-test check              what the steps need (touches nothing)
+#   gps-engine-test handshake          1. no firmware file, no numpy: GPS on, FE08 -> FE31?
+#   gps-engine-test fw LIBMNL.SO       2. cut the GPS-core firmware out of the vendor library
+#                                         (.../vendor_files/vendor/lib/libmnl.so) into
+#                                         $GPS_RUN/gps_core.bin; reads a file, touches no chip
+#   gps-engine-test boot FW [SECS]     3. configuration, firmware download, start; listen SECS (10)
+#   gps-engine-test sky FW [SECS]      4. the engine itself, cold start, SECS (300): satellites
+#                                         seen and whether there was a fix
+#   gps-engine-test summary            the summary of the last "sky" run again
+#
+# Steps 1, 3 and 4 talk to the chip. A message the firmware does not like can make it assert,
+# and WMT then resets the whole chip (WiFi and Bluetooth with it): run them as
+#     sh /root/gps_fm/wmt_try.sh guarded sh /root/gps_fm/engine/gps-engine-test handshake
+# The position is printed only with GPS_SHOW_POSITION=1 (the last fix line of the engine and
+# its median over the run); without it the output says "position fix: YES/no" and the
+# coordinates stay in $GPS_RUN/console.txt on the phone, mode 600, with the engine's log and the
+# NMEA file. Nothing is fetched from the network unless GPS_DOWNLOAD=1 (then today's public
+# broadcast orbits from the IGS/BKG server, as upstream's --download).
+#
+# Environment: GPS_DEV (/dev/stpgps), GPS_RUN (/root/gps_fm/engine_run), GPS_CONFIG (hex file
+# with another FE08 configuration), GPS_DOWNLOAD, GPS_SHOW_POSITION, GPS_WRITE_MAX (largest
+# single write to the device, default 4095).
+HERE=$(cd "$(dirname "$0")" && pwd)
+O=$HERE/opengps
+DEV=${GPS_DEV:-/dev/stpgps}
+RUN=${GPS_RUN:-/root/gps_fm/engine_run}
+CFG=${GPS_CONFIG:+--config $GPS_CONFIG}
+say() { printf '%s\n' "$*"; }
+pass() { say "PASS: $*"; }
+fail() { say "FAIL: $*"; FAILED=1; }
+info() { say "INFO: $*"; }
+FAILED=0
+mark() { MARK="gps_engine_$$_$(date +%s)"; echo "$MARK" > /dev/kmsg 2>/dev/null; }
+klog() {
+	say "--- kernel log of this step (GPS driver, STP, asserts):"
+	dmesg 2>/dev/null | sed -n "/$MARK/,\$p" | grep -E '\[GPS\]|GPS_|\[STP|stp_|assert|whole chip|coredump|WMT-CORE\]\[[EW]\]|turn on GPS|type\(2\)' | tail -25
+}
+dev_ready() {
+	[ -n "$GPS_DEV" ] && return 0            # a test device: no module
+	modprobe gps_drv 2>/dev/null
+	[ -c "$DEV" ] || { fail "$DEV is missing (modprobe gps_drv; see scripts/test_gps_fm.sh install)"; return 1; }
+	grep -qw wmt_func_gps_pre_ctrl /proc/kallsyms || { fail "the running wmt_drv has no GPS function ops (install the rebuilt wmt_drv or boot it once with wmt_try.sh)"; return 1; }
+}
+rundir() { mkdir -p "$RUN" && chmod 700 "$RUN"; }
+
+cmd_check() {
+	python3 -c 'import sys; print("python", sys.version.split()[0]); sys.exit(sys.version_info < (3, 9))' && pass "python3 >= 3.9" || fail "python3 3.9 or later is needed"
+	python3 -c 'import numpy; print("numpy", numpy.__version__)' 2>/dev/null && pass "numpy (needed by step 4 only)" \
+		|| info "no numpy: steps 1-3 work, step 4 needs  apt-get install python3-numpy"
+	dev_ready && pass "$DEV and a wmt_drv with GPS function ops"
+	if tr '\0' ' ' < /proc/device-tree/soc/consys@18002000/pinctrl-names 2>/dev/null | grep -q gps_lna_state_oh; then
+		pass "device tree has the GPS LNA states (GPIO94 is driven while GPS is on)"
+	else
+		info "no GPS LNA states in the device tree: the amplifier is off, satellites will be weak or absent (steps 1-3 do not need it)"
+	fi
+	[ -e /sys/class/net/wlan0 ] && info "wlan0: $(cat /sys/class/net/wlan0/operstate)"
+}
+
+cmd_handshake() {
+	dev_ready || return
+	mark
+	( cd "$O" && python3 handshake.py --dev "$DEV" $CFG ); rc=$?
+	klog
+	[ $rc = 0 ] && pass "handshake: FE08 answered by FE31" || fail "handshake (exit $rc): keep the lines above"
+}
+
+cmd_fw() {
+	L=${1:?path of libmnl.so (from vendor_extract.py: .../vendor_files/vendor/lib/libmnl.so)}
+	rundir
+	if ( cd "$O" && python3 fwextract.py "$L" "$RUN/gps_core.bin" ); then
+		chmod 600 "$RUN/gps_core.bin"
+		pass "a known firmware image was cut out: $RUN/gps_core.bin"
+	else
+		info "fwextract.py does not know this library; report of what is in it:"
+		( cd "$O" && python3 fwfind.py "$L" ) && info "candidates found; choosing one needs a look at the report (nothing was written, nothing may be downloaded on a guess)" \
+			|| fail "the head of the known image does not occur in $L: this chip's firmware is stored differently"
+	fi
+}
+
+cmd_boot() {
+	FW=${1:?firmware file (step 2)}; SECS=${2:-10}
+	[ -s "$FW" ] || { fail "no firmware file $FW"; return; }
+	dev_ready || return
+	rundir; mark
+	( cd "$O" && python3 fwload.py --dev "$DEV" --fw "$FW" $CFG --listen "$SECS" ) > "$RUN/boot.txt" 2>&1; rc=$?
+	grep -vE '<- ' "$RUN/boot.txt"
+	R=$(grep -c '<- c.ready' "$RUN/boot.txt"); E=$(grep -c '<- c.epoch' "$RUN/boot.txt"); M=$(grep -c '<- c.meas' "$RUN/boot.txt"); A=$(grep -c '<- ' "$RUN/boot.txt")
+	say "chip messages in $SECS s after the start: $A (core status FE42: $R, epoch FE2C: $E, measurement FE29: $M); all of them in $RUN/boot.txt"
+	klog
+	grep -q 'all acked' "$RUN/boot.txt" && pass "firmware download: every chunk acknowledged" || fail "firmware download"
+	grep -q 'GPS core firmware running' "$RUN/boot.txt" && pass "core start: FE42 received" || fail "no FE42 after the start command"
+	# the running core sends an epoch (FE2C) and a status (FE42) message every second
+	P=$((R + E))
+	[ "$P" -ge $((SECS / 2)) ] && [ "$P" -ge 3 ] && pass "the core keeps talking: $P epoch/status messages in $SECS s" || fail "only $P epoch/status messages in $SECS s"
+	[ $rc = 0 ] || fail "fwload.py exit $rc"
+}
+
+summary() {
+	python3 "$O/satsum.py" "$RUN/ogps.log" "$RUN/console.txt" > "$RUN/summary.txt" 2>&1; cat "$RUN/summary.txt"
+	if [ "$GPS_SHOW_POSITION" = 1 ]; then
+		say "--- position (GPS_SHOW_POSITION=1):"
+		grep -E '^(COLD )?FIX ' "$RUN/console.txt" | tail -1
+		grep -E '^fixes: ' "$RUN/console.txt" | tail -1
+	fi
+}
+
+cmd_sky() {
+	FW=${1:?firmware file (step 2)}; SECS=${2:-300}
+	[ -s "$FW" ] || { fail "no firmware file $FW"; return; }
+	python3 -c 'import numpy' 2>/dev/null || { fail "numpy is missing: apt-get install python3-numpy"; return; }
+	dev_ready || return
+	rundir; mark
+	DL=; [ "$GPS_DOWNLOAD" = 1 ] && DL=--download
+	( umask 077; cd "$O" && python3 ogps.py --dev "$DEV" --fw "$FW" $CFG --cold $DL --secs "$SECS" \
+		--state "$RUN/last.json" --ephcache "$RUN/ephemeris.json" --nmea "$RUN/nmea.txt" --log "$RUN/ogps.log" ) > "$RUN/console.txt" 2>&1; rc=$?
+	chmod 600 "$RUN"/* 2>/dev/null
+	grep -E '^(GPS core up|bring-up failed|GPS core bring-up|ephemerides at start|almanac:|no fix|Traceback|[A-Za-z]*Error)' "$RUN/console.txt" | head -12
+	grep -E '^[0-9:]+ epoch ' "$RUN/console.txt" | tail -3
+	summary
+	klog
+	grep -q '^GPS core up' "$RUN/console.txt" && pass "engine: core brought up and driven for $SECS s" || fail "engine did not bring the core up (exit $rc)"
+	EP=$(sed -n 's/^chip messages: \([0-9]*\) epochs.*/\1/p' "$RUN/summary.txt")
+	[ "${EP:-0}" -ge $((SECS / 2)) ] && pass "no-sky criterion: $EP one-second epochs from the core in $SECS s" || fail "only ${EP:-0} epochs in $SECS s"
+	grep -q 'position fix: YES' "$RUN/summary.txt" && pass "position fix (needs sky view and the LNA)" || info "no position fix in this run"
+	grep -q 'satellites reported: 0,' "$RUN/summary.txt" && info "no satellite reported (expected indoors or with the LNA off)"
+}
+
+c=${1:-}; [ $# -gt 0 ] && shift
+[ "$(id -u)" = 0 ] || [ -n "$GPS_DEV" ] || { say "run as root"; exit 2; }
+case "$c" in
+check) cmd_check ;;
+handshake) cmd_handshake ;;
+fw) cmd_fw "$@" ;;
+boot) cmd_boot "$@" ;;
+sky) cmd_sky "$@" ;;
+summary) [ -s "$RUN/console.txt" ] && summary || fail "no run in $RUN yet" ;;
+*) sed -n '2,/^HERE=/p' "$0" | sed '$d'; exit 2 ;;
+esac
+[ "$FAILED" = 0 ]

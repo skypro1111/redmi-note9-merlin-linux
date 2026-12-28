@@ -1,0 +1,7 @@
+# Replaces connectivity/bt/mt66xx/legacy/Makefile for the out-of-tree build (Kbuild wins over
+# Makefile). bt_drv.ko: the /dev/stpbt character device on top of WMT/STP. Include paths and the
+# compat headers come from the top-level Kbuild.
+obj-m += bt_drv.o
+bt_drv-objs := stp_chrdev_bt.o dbg_bt.o fw_log_bt.o
+ccflags-y += -DMTK_WCN_WMT_STP_EXP_SYMBOL_ABSTRACT -DPM_QOS_CONTROL=0 -DWMT_IDC_SUPPORT=0
+ccflags-y += -DCREATE_NODE_DYNAMIC=1

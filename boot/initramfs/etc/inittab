@@ -1,0 +1,5 @@
+::sysinit:/etc/rc.sysinit
+ttyGS0::respawn:/sbin/getty -n -l /bin/sh 115200 ttyGS0 vt100
+tty1::respawn:/sbin/getty -n -l /bin/sh 38400 tty1 linux
+::ctrlaltdel:/sbin/reboot
+::shutdown:/bin/umount -a -r

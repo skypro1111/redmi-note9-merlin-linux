@@ -1,0 +1,9 @@
+# Focus coil driver of the Redmi Note 9 (merlin) main camera: mainline
+# drivers/media/i2c/dw9719.c with the changes listed at its top (dw9719.diff),
+# built out of tree because CONFIG_VIDEO_DW9719 is not set in the running kernel.
+obj-m += dw9719.o
+# CONFIG_V4L2_CCI / CONFIG_V4L2_CCI_I2C are off in the running kernel config.
+# The helpers come from camera_port's out-of-tree v4l2-cci.ko (load it first);
+# these defines make the header declare them. In a kernel with the options
+# enabled, drop this line.
+ccflags-y += -DCONFIG_V4L2_CCI=1 -DCONFIG_V4L2_CCI_I2C=1

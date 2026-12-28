@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/*
+ * CONNSYS (WiFi/BT) nodes for the Redmi Note 9 on the mt6768-mainline kernel,
+ * for the out-of-tree vendor stack (btif + wmt_drv + wlan_drv_gen4m).
+ * Compiles and merges onto mt6768-xiaomi-merlin-nt36672a-ktd3137.dtb; not
+ * booted yet.
+ *
+ *   - addresses, the reg ORDER of consys (mt6768.c does of_iomap(node, N)),
+ *     IRQ numbers and trigger types are those of this phone's own stock 4.14
+ *     device tree (device_backups/.../info/stock_running.dtb). Stock routes
+ *     the interrupts through sysirq like mainline does, so the flags carry
+ *     over unchanged: level low, and rising edge for the conn2ap software IRQ;
+ *   - btif reads the raw "interrupts" and "reg" cells by index, so both need
+ *     three cells per interrupt and 2 + 2 address/size cells, as /soc has;
+ *   - CONN is a power domain here, not the "conn" clock of downstream;
+ *   - mainline MT6358 has one vcn33 LDO for both vcn33_bt and vcn33_wifi;
+ *   - stock also has GPS LNA pinctrl states and wifi_ant_swap_gpio on the
+ *     consys node. Both are left out (GPS is out of scope, the lookup is
+ *     optional).
+ *
+ * The two reserved regions are what the project's TF-A will open for the CONN
+ * bus master in the EMI MPU (plat/mediatek/mt6768/drivers/emi_mpu): region 26
+ * must be exactly 0x400000 and region 29 exactly 0x410000, both 16 MiB aligned
+ * and below 0xc0000000. Stock has 0x300000 for the WiFi one; the driver only
+ * needs "at least that". The shim asks for the regions (shim/port_emimpu.c).
+ */
+
+/dts-v1/;
+/plugin/;
+
+#include <dt-bindings/clock/mediatek,mt6768-infracfg-ao.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/power/mediatek,mt6768-power-controller.h>
+
+&{/reserved-memory} {
+	consys_mem: consys-reserve-memory {
+		compatible = "mediatek,consys-reserve-memory";
+		no-map;
+		size = <0 0x400000>;
+		alignment = <0 0x1000000>;
+		alloc-ranges = <0 0x40000000 0 0x80000000>;
+	};
+
+	wifi_mem: wifi-reserve-memory {
+		compatible = "shared-dma-pool";
+		no-map;
+		size = <0 0x410000>;
+		alignment = <0 0x1000000>;
+		alloc-ranges = <0 0x40000000 0 0x80000000>;
+	};
+};
+
+&{/soc} {
+	btif@1100c000 {
+		compatible = "mediatek,btif";
+		reg = <0 0x1100c000 0 0x1000>,	/* btif */
+		      <0 0x11000b80 0 0x80>,	/* tx dma */
+		      <0 0x11000c00 0 0x80>;	/* rx dma */
+		interrupts = <GIC_SPI 133 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 115 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 141 IRQ_TYPE_LEVEL_LOW>;
+		clocks = <&infracfg_ao CLK_INFRA_BTIF>,
+			 <&infracfg_ao CLK_INFRA_AP_DMA>;
+		clock-names = "btifc", "apdmac";
+	};
+
+	consys@18002000 {
+		compatible = "mediatek,mt6768-consys";
+		reg = <0 0x18002000 0 0x1000>,	/* 0 CONN_MCU_CONFIG */
+		      <0 0x10007000 0 0x0100>,	/* 1 TOP_RGU */
+		      <0 0x10001000 0 0x1000>,	/* 2 INFRACFG_AO */
+		      <0 0x10006000 0 0x1000>,	/* 3 SPM */
+		      <0 0x18007000 0 0x1000>,	/* 4 CONN_HIF_ON */
+		      <0 0x180b1000 0 0x1000>,	/* 5 CONN_TOP_MISC_OFF */
+		      <0 0x180a3000 0 0x1000>,	/* 6 CONN_MCU_CFG_ON */
+		      <0 0x180a5000 0 0x0800>,	/* 7 CONN_MCU_CIRQ */
+		      <0 0x180c1000 0 0x1000>,	/* 8 CONN_TOP_MISC_ON */
+		      <0 0x18004000 0 0x1000>;	/* 9 CONN_HIF_PDMA */
+		interrupts = <GIC_SPI 284 IRQ_TYPE_LEVEL_LOW>,	/* BGF */
+			     <GIC_SPI 78 IRQ_TYPE_LEVEL_LOW>,	/* WDT */
+			     <GIC_SPI 287 IRQ_TYPE_EDGE_RISING>;	/* conn2ap sw irq */
+		power-domains = <&spm MT6768_POWER_DOMAIN_CONN>;
+		memory-region = <&consys_mem>;
+		vcn18-supply = <&mt6358_vcn18_reg>;
+		vcn28-supply = <&mt6358_vcn28_reg>;
+		vcn33_bt-supply = <&mt6358_vcn33_reg>;
+		vcn33_wifi-supply = <&mt6358_vcn33_reg>;
+	};
+
+	wifi@18000000 {
+		compatible = "mediatek,wifi";
+		reg = <0 0x18000000 0 0x100000>;
+		interrupts = <GIC_SPI 285 IRQ_TYPE_LEVEL_LOW>;
+		memory-region = <&wifi_mem>;
+	};
+};

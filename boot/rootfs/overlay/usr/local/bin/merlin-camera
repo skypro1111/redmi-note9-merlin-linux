@@ -1,0 +1,2927 @@
+#!/usr/bin/python3
+"""Camera app for Phosh on the Redmi Note 9 (merlin) with our mainline camera drivers.
+
+Photo and video, four cameras (main, wide = ultrawide, front, depth), zoom, tap to focus and
+meter, autofocus on the main camera (when its focus coil is in the media graph), torch, timer.
+The macro camera is left out: switching to it hung a test kernel once (2026-12-13).
+
+There is no hardware ISP: this app is the ISP, on the GPU.
+- Capture thread: dequeues CAMSV buffers, runs auto exposure, auto white balance and autofocus
+  on statistics it reads from a sparse grid of Bayer cells (whole lines copied out of the
+  uncached buffer in one go) and a few lines of the focus area.
+- Preview, zero-copy: each V4L2 buffer is a dma-buf imported into GTK's EGL display as an RGBA8
+  texture (several sensor lines per texture row, as Panfrost wants 64-byte aligned rows). Pass 1
+  unpacks the 8/10-bit packing, bins Bayer cells and does black level, lens shading, white
+  balance, colour matrix and tone curve into a ~1000x750 picture (with mipmaps); pass 2 zooms,
+  rotates, mirrors, sharpens and adds local contrast into the window.
+- Photo: the sensor switches to its full-size mode if the preview runs a binned one
+  (camera-photo's CAMS[cam]["preview"]), the frame stays where the camera wrote it, and the GPU
+  develops it at full resolution: unpack + black level + shading + white balance, Malvar-He-
+  Cutler demosaic, edge-aware denoise (strength from the gain) + colour matrix + tone curve,
+  local contrast + unsharp mask + rotation + zoom crop; read back and saved as JPEG (quality 92,
+  EXIF) in ~/Pictures by a background thread.
+- Video: the processed preview is converted to I420 on the GPU at 1280x720 (16:9 crop), read
+  back one frame late (double-buffered) and piped to ffmpeg (libx264 ultrafast, at most
+  10 Mbit/s, + AAC from PipeWire's Pulse server) into ~/Videos. No hardware H.264 encoder
+  exists on this SoC under mainline (/dev/video0 is the JPEG encoder only).
+
+Pipeline, formats, black levels and limits come from /usr/local/bin/camera-photo, which this
+app loads as a module. Tuning per camera (lens shading, colour matrix, ...) can be overridden in
+~/.config/merlin-camera/settings.json under "tuning"; app.calibrate-shading measures the lens
+shading from a flat white scene and stores it there. The torch goes through logind
+(Session.SetBrightness), as in Phosh. The sensor runs only while the window is shown, focused
+and the screen unlocked.
+
+D-Bus actions (for scripts): app.shutter, app.camera('main'|'uw'|'front'|'depth'),
+app.torch(true|false), app.zoom(double), app.focus((x, y)) (point in the preview, 0..1),
+app.mode('photo'|'video'), app.record (start/stop), app.timer(int seconds),
+app.calibrate-shading. Every 5 s the app writes one line of statistics to stderr.
+"""
+import ctypes
+import errno
+import fcntl
+import inspect
+import io
+import json
+import math
+import mmap
+import os
+import queue
+import re
+import select
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+
+import numpy as np
+from PIL import Image, TiffImagePlugin
+
+import gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+gi.require_version("Gdk", "4.0")
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
+
+os.environ.setdefault("PYOPENGL_PLATFORM", "egl")
+from OpenGL import GLES3 as gl  # noqa: E402
+
+APP_ID = "org.merlin.Camera"
+CAMERA_PHOTO = "/usr/local/bin/camera-photo"
+CONF = os.path.join(GLib.get_user_config_dir(), "merlin-camera", "settings.json")
+NAMES = {"main": "Main", "uw": "Wide", "front": "Front", "depth": "Depth"}
+REAR = {"main", "uw", "depth"}
+DEFAULT_ROTATION = {"main": 90, "uw": 90, "depth": 90, "front": 270}
+UW_FACTOR = 0.5             # field of view of the wide camera relative to the main one (zoom 0.5x)
+PREVIEW_ROWS = 540          # upload fallback: about this many Bayer cell rows per frame
+STATS_CELLS = 64            # Bayer cells across the statistics grid
+STATS_EVERY = 3             # statistics, exposure and white balance step every Nth frame
+PREVIEW_FRAME_TIME = 0.034  # longest frame the preview may use (s); gain beyond that
+PHOTO_FRAME_TIME = 0.5      # longest frame for a photo in the dark (s), as camera-photo
+NBUF = 5                    # one on screen, one waiting for the GPU, three in the driver
+TARGET_Y = 0.19             # metered (centre-weighted) linear brightness the exposure aims at
+HI_TARGET = 0.92            # 98th percentile of brightness kept below this (highlights) ...
+HI_MAX_CUT = 0.5            # ... but highlights may pull the exposure down by one stop at most
+DGAIN_MAX = 4.0             # digital gain when the sensor is at its longest frame and highest gain
+VIDEO_SIZE = (720, 1280)    # portrait (width, height) of a recording; landscape when rotated
+STRIP_ROWS = 256            # full-size GPU passes run in strips (Panfrost job timeout)
+JPEG_QUALITY = 92
+
+# A colour matrix camera RGB (white balanced) -> linear sRGB. No vendor tuning for these sensors
+# is in the project, so this is a generic matrix of a phone sensor (moderate saturation);
+# settings.json "tuning" -> camera -> "ccm" overrides it.
+CCM_DEFAULT = ((1.62, -0.46, -0.16), (-0.27, 1.56, -0.29), (-0.04, -0.52, 1.56))
+# lens shading: gain = 1 + corner * (share * r^2 + (1 - share) * r^4), r = 1 in the corner;
+# rgb: extra factor of the corner gain per colour (colour shading). Model values, not measured
+# except where noted; app.calibrate-shading measures them from a flat white scene.
+TUNING = {
+    "main":  dict(lsc=(1.0, 0.55), lsc_rgb=(1.0, 1.0, 1.0), ccm=CCM_DEFAULT, wb_init=(1.9, 1.7)),
+    "uw":    dict(lsc=(1.3, 0.5), lsc_rgb=(1.0, 1.0, 1.0), ccm=CCM_DEFAULT, wb_init=(1.9, 1.7)),
+    "front": dict(lsc=(0.8, 0.6), lsc_rgb=(1.0, 1.0, 1.0), ccm=CCM_DEFAULT, wb_init=(1.7, 1.8)),
+    "depth": dict(lsc=(0.5, 0.6), lsc_rgb=(1.0, 1.0, 1.0), ccm=((1.3, -0.2, -0.1),
+                                                                 (-0.15, 1.3, -0.15),
+                                                                 (-0.05, -0.25, 1.3)),
+                  wb_init=(1.6, 1.6)),
+}
+SCURVE = 0.18               # mild S-curve after the sRGB curve
+LOCAL_CONTRAST = 0.22
+PREVIEW_SHARP = 0.45
+
+
+def load_camera_photo():
+    loader = SourceFileLoader("camera_photo", CAMERA_PHOTO)
+    spec = spec_from_loader("camera_photo", loader)
+    mod = module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+cp = load_camera_photo()
+BAYER_CODES = {"SGRBG": "grbg", "SRGGB": "rggb", "SBGGR": "bggr", "SGBRG": "gbrg"}
+
+
+def has_preview_mode(c):
+    """camera-photo knows a binned preview mode of this camera and setup() can select it"""
+    if not c.get("preview"):
+        return False
+    try:
+        return "mode" in inspect.signature(cp.setup).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+class PreviewUnsupported(Exception):
+    pass
+
+
+def sensor_size(c):
+    """size the sensor driver actually set on its pad, or None"""
+    try:
+        r = subprocess.run(["media-ctl", "-d", cp.MEDIA, "--get-v4l2", '"%s":0' % c["sensor"]],
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    m = re.search(r"fmt:\S+/(\d+)x(\d+)", r.stdout)
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def mode_params(c, mode):
+    """the camera's table entry with the values of one sensor mode ("preview" or "full")"""
+    m = dict(c)
+    if mode == "preview":
+        m.update(c["preview"])
+    m["mode"] = mode
+    prefix = m["code"].split("_")[0].rstrip("0123456789")
+    m["bayer"] = BAYER_CODES.get(prefix, c["bayer"])
+    return m
+
+
+def tuning(settings, cam):
+    t = dict(TUNING[cam])
+    t.update(settings.get("tuning", {}).get(cam, {}))
+    return t
+
+
+def shading(tune, xn, yn, aspect):
+    """lens shading gain at normalized sensor positions (0..1), per colour: shape (..., 3)"""
+    k, share = tune["lsc"]
+    r2 = ((2 * xn - 1) ** 2) * aspect[0] + ((2 * yn - 1) ** 2) * aspect[1]
+    prof = share * r2 + (1 - share) * r2 * r2
+    return 1 + k * np.asarray(tune["lsc_rgb"], np.float32) * prof[..., None]
+
+
+# ---------------------------------------------------------------- V4L2 (multi-planar, mmap)
+u8, u32, s32 = ctypes.c_uint8, ctypes.c_uint32, ctypes.c_int32
+
+
+class Timeval(ctypes.Structure):
+    _fields_ = [("sec", ctypes.c_long), ("usec", ctypes.c_long)]
+
+
+class Timecode(ctypes.Structure):
+    _fields_ = [("type", u32), ("flags", u32), ("frames", u8), ("seconds", u8),
+                ("minutes", u8), ("hours", u8), ("userbits", u8 * 4)]
+
+
+class PlaneM(ctypes.Union):
+    _fields_ = [("mem_offset", u32), ("userptr", ctypes.c_ulong), ("fd", s32)]
+
+
+class Plane(ctypes.Structure):
+    _fields_ = [("bytesused", u32), ("length", u32), ("m", PlaneM), ("data_offset", u32),
+                ("reserved", u32 * 11)]
+
+
+class BufM(ctypes.Union):
+    _fields_ = [("offset", u32), ("userptr", ctypes.c_ulong), ("planes", ctypes.POINTER(Plane)),
+                ("fd", s32)]
+
+
+class Buffer(ctypes.Structure):
+    _fields_ = [("index", u32), ("type", u32), ("bytesused", u32), ("flags", u32), ("field", u32),
+                ("timestamp", Timeval), ("timecode", Timecode), ("sequence", u32), ("memory", u32),
+                ("m", BufM), ("length", u32), ("reserved2", u32), ("request_fd", s32)]
+
+
+class ReqBufs(ctypes.Structure):
+    _fields_ = [("count", u32), ("type", u32), ("memory", u32), ("capabilities", u32),
+                ("flags", u8), ("reserved", u8 * 3)]
+
+
+class Control(ctypes.Structure):
+    _fields_ = [("id", u32), ("value", s32)]
+
+
+class ExportBuffer(ctypes.Structure):
+    _fields_ = [("type", u32), ("index", u32), ("plane", u32), ("flags", u32), ("fd", s32),
+                ("reserved", u32 * 11)]
+
+
+def _ioc(d, nr, size):
+    return (d << 30) | (size << 16) | (ord("V") << 8) | nr
+
+
+VIDIOC_REQBUFS = _ioc(3, 8, ctypes.sizeof(ReqBufs))
+VIDIOC_QUERYBUF = _ioc(3, 9, ctypes.sizeof(Buffer))
+VIDIOC_QBUF = _ioc(3, 15, ctypes.sizeof(Buffer))
+VIDIOC_EXPBUF = _ioc(3, 16, ctypes.sizeof(ExportBuffer))
+VIDIOC_DQBUF = _ioc(3, 17, ctypes.sizeof(Buffer))
+VIDIOC_STREAMON = _ioc(1, 18, 4)
+VIDIOC_STREAMOFF = _ioc(1, 19, 4)
+VIDIOC_S_CTRL = _ioc(3, 28, ctypes.sizeof(Control))
+TYPE_MPLANE = 9
+MEMORY_MMAP = 1
+BUF_FLAG_ERROR = 0x40
+CID_EXPOSURE = 0x00980911
+CID_VBLANK = 0x009e0901
+CID_ANALOGUE_GAIN = 0x009e0903
+CID_FOCUS_ABSOLUTE = 0x009a090a
+
+
+def set_ctrl(fd, cid, value):
+    fcntl.ioctl(fd, VIDIOC_S_CTRL, Control(cid, int(value)))
+
+
+class Stream:
+    """mmap streaming from one CAMSV video node"""
+
+    def __init__(self, path, height, bpl):
+        self.fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+        self.h, self.bpl = height, bpl
+        self.lock = threading.Lock()    # QBUF from the GL thread and DQBUF from the capture one
+        self.maps, self.views, self.addr, self.on = [], [], [], False
+        # reusable ioctl arguments: no allocation per frame
+        self._planes = (Plane * 1)()
+        self._b = Buffer()
+        try:
+            rb = ReqBufs(count=NBUF, type=TYPE_MPLANE, memory=MEMORY_MMAP)
+            fcntl.ioctl(self.fd, VIDIOC_REQBUFS, rb)
+            for i in range(rb.count):
+                b = self._buf(i)
+                fcntl.ioctl(self.fd, VIDIOC_QUERYBUF, b)
+                p = self._planes[0]
+                m = mmap.mmap(self.fd, p.length, mmap.MAP_SHARED, mmap.PROT_READ,
+                              offset=p.m.mem_offset)
+                v = np.frombuffer(m, dtype=np.uint8, count=self.h * self.bpl) \
+                      .reshape(self.h, self.bpl)
+                self.maps.append(m)
+                self.views.append(v)
+                self.addr.append(v.ctypes.data)
+                fcntl.ioctl(self.fd, VIDIOC_QBUF, self._buf(i))
+            fcntl.ioctl(self.fd, VIDIOC_STREAMON, ctypes.c_int(TYPE_MPLANE))
+            self.on = True
+        except Exception:
+            self.close()
+            raise
+        self.poll = select.poll()
+        self.poll.register(self.fd, select.POLLIN)
+
+    def _buf(self, index=0):
+        b = self._b
+        ctypes.memset(ctypes.addressof(b), 0, ctypes.sizeof(b))
+        ctypes.memset(ctypes.addressof(self._planes), 0, ctypes.sizeof(self._planes))
+        b.index, b.type, b.memory, b.length = index, TYPE_MPLANE, MEMORY_MMAP, 1
+        b.m.planes = ctypes.cast(self._planes, ctypes.POINTER(Plane))
+        return b
+
+    def latest(self, timeout):
+        """newest filled buffer as (index, sequence) or None; older ones go straight back"""
+        if not self.poll.poll(int(timeout * 1000)):
+            return None
+        got = None
+        with self.lock:
+            while True:
+                b = self._buf()
+                try:
+                    fcntl.ioctl(self.fd, VIDIOC_DQBUF, b)
+                except OSError as e:
+                    if e.errno == errno.EAGAIN:
+                        break
+                    raise
+                index, seq = b.index, b.sequence
+                bad = b.flags & BUF_FLAG_ERROR or self._planes[0].bytesused < self.h * self.bpl
+                if got is not None:
+                    fcntl.ioctl(self.fd, VIDIOC_QBUF, self._buf(got[0]))
+                    got = None
+                if bad:
+                    fcntl.ioctl(self.fd, VIDIOC_QBUF, self._buf(index))
+                else:
+                    got = (index, seq)
+        return got
+
+    def requeue(self, index):
+        with self.lock:
+            if self.on:
+                fcntl.ioctl(self.fd, VIDIOC_QBUF, self._buf(index))
+
+    def export(self, index):
+        """dma-buf fd of one buffer (the caller closes it)"""
+        e = ExportBuffer(type=TYPE_MPLANE, index=index, plane=0, flags=os.O_RDONLY | os.O_CLOEXEC)
+        fcntl.ioctl(self.fd, VIDIOC_EXPBUF, e)
+        return e.fd
+
+    def close(self):
+        with self.lock:
+            if self.on:
+                try:
+                    fcntl.ioctl(self.fd, VIDIOC_STREAMOFF, ctypes.c_int(TYPE_MPLANE))
+                except OSError:
+                    pass
+                self.on = False
+        self.views, self.addr = [], []
+        for m in self.maps:
+            try:
+                m.close()
+            except BufferError:
+                pass
+        self.maps = []
+        os.close(self.fd)
+
+
+# ---------------------------------------------------------------- camera state and sensor
+class CamState:
+    """what a camera keeps across sensor mode switches: exposure, white balance, metering"""
+
+    def __init__(self, name, tune):
+        self.name = name
+        self.tune = tune
+        self.total = None           # exposure seconds x analogue gain factor, None = start value
+        self.kr, self.kb = tune.get("wb_init", (1.8, 1.7))
+        self.dgain = 1.0
+        self.roi = None             # (x, y) metering/focus point, normalized sensor coordinates
+        self.zoom = 1.0             # crop factor of this camera
+        self.awb_lock = False
+
+
+class Lens:
+    """focus coil (VCM) of a camera; powered while its node is open, parks at 0 when closed"""
+
+    def __init__(self, path):
+        self.fd = os.open(path, os.O_RDWR)
+        self.pos = None
+        self.set(300)
+
+    def set(self, pos):
+        pos = int(min(max(pos, 0), 1023))
+        if pos != self.pos:
+            set_ctrl(self.fd, CID_FOCUS_ABSOLUTE, pos)
+            self.pos = pos
+
+    def close(self):
+        os.close(self.fd)
+
+
+class Session:
+    """one camera streaming in one sensor mode"""
+
+    def __init__(self, name, mode, state, max_frame=PREVIEW_FRAME_TIME):
+        self.name, self.mode, self.state = name, mode, state
+        c = self.c = cp.CAMS[name]
+        m = self.m = mode_params(c, mode)
+        self.bits = m.get("bits", c["bits"])
+        if mode == "preview":
+            self.sd_path, self.vid, self.bpl = cp.setup(c, self.bits, mode="preview")
+            # a sensor driver without that mode keeps its full size: streaming such a pipeline
+            # fails (EPIPE) and the CAMSV error path then upsets the IOMMU. Never start it.
+            got = sensor_size(c)
+            if got and got != tuple(m["size"]):
+                raise PreviewUnsupported("the %s sensor driver gives %dx%d, not the %dx%d "
+                                         "preview mode" % (name, *got, *m["size"]))
+        else:
+            self.sd_path, self.vid, self.bpl = cp.setup(c, self.bits)
+        self.w, self.h = m["size"]
+        self.bayer = m["bayer"]
+        self.black = m["black"]
+        self.white = 1023.0 - self.black
+        self.sd = os.open(self.sd_path, os.O_RDWR)
+        self.lps = (self.h + m["vblank_def"]) * m.get("fps", 30.0)
+        self.vb_preview = self.max_vblank(PREVIEW_FRAME_TIME)
+        self.vb_photo = self.max_vblank(PHOTO_FRAME_TIME)
+        self.vb_limit = self.max_vblank(max_frame)
+        # upload fallback of the preview: every step-th pair of lines
+        self.step = max(1, round((self.h // 2) / PREVIEW_ROWS))
+        self.nrow = (self.h // 2) // self.step
+        self._grid()
+        self.vblank = m["vblank_def"]
+        self.exposure, self.gain = self.h, c["gain_unit"]
+        self.applied_seq = 0
+        self.seq = 0
+        self.limited = False
+        self.ae_ok = False
+        self.nstats = 0
+        self.mean = self.hi = self.clip = 0.0
+        self.af_lines = None
+        self.stream = None
+        if state.total is None:
+            vb, e, g = m["vblank_def"], self.h, c["gain_unit"] * 2
+        else:
+            vb, e, g = cp.split(m, state.total * self.lps, self.vb_limit)
+        self.apply(vb, e, g, force=True)
+        self.stream = Stream(self.vid, self.h, self.bpl)
+
+    def _grid(self):
+        """statistics grid: every sstep-th Bayer cell in both directions"""
+        s = self.sstep = max(1, (self.w // 2) // STATS_CELLS)
+        self.srow = (self.h // 2) // s
+        ncol = (self.w // 2) // s
+        x0 = np.arange(ncol) * 2 * s
+        self.stat_lines = ((np.arange(self.srow) * 2 * s)[:, None] + np.array([0, 1])).ravel()
+        self.stat_buf = np.empty((len(self.stat_lines), self.bpl), np.uint8)
+        x = np.concatenate([x0, x0 + 1])    # both columns of each cell: one gather per frame
+        self.sbyte, self.sshift = self._cols(x)
+        yn = (np.arange(self.srow) * 2 * s + 1.0) / self.h
+        xn = (x0 + 1.0) / self.w
+        self.cell_xy = (xn[None, :].repeat(self.srow, 0), yn[:, None].repeat(ncol, 1))
+        d2 = self.w ** 2 + self.h ** 2
+        self.aspect = (self.w ** 2 / d2, self.h ** 2 / d2)
+        self.lsc_cells = shading(self.state.tune, *self.cell_xy, self.aspect)
+        # centre-weighted metering
+        dx, dy = self.cell_xy[0] - 0.5, self.cell_xy[1] - 0.5
+        self.w_center = np.exp(-(dx * dx + dy * dy) / (2 * 0.22 ** 2)).astype(np.float32)
+
+    def _cols(self, x):
+        if self.bits == 10:
+            return (10 * x) >> 3, ((10 * x) & 7).astype(np.uint16)
+        return x, None
+
+    def _decode(self, buf, byte, shift):
+        if self.bits == 8:
+            return buf[..., byte].astype(np.float32) * 4
+        v = buf[..., byte].astype(np.uint16) | (buf[..., byte + 1].astype(np.uint16) << 8)
+        return ((v >> shift) & 1023).astype(np.float32)
+
+    def max_vblank(self, t):
+        m = self.m
+        return min(max(int(t * self.lps) - self.h, m["vblank_def"]), m["vblank_max"])
+
+    def apply(self, vblank, exposure, gain, force=False):
+        if not force and (vblank, exposure, gain) == (self.vblank, self.exposure, self.gain):
+            return
+        # the exposure limit follows the blanking: shrink the exposure before the blanking
+        if vblank < self.vblank:
+            set_ctrl(self.sd, CID_EXPOSURE, exposure)
+            set_ctrl(self.sd, CID_VBLANK, vblank)
+        else:
+            set_ctrl(self.sd, CID_VBLANK, vblank)
+            set_ctrl(self.sd, CID_EXPOSURE, exposure)
+        set_ctrl(self.sd, CID_ANALOGUE_GAIN, gain)
+        self.vblank, self.exposure, self.gain = vblank, exposure, gain
+        self.applied_seq = self.seq
+        self.state.total = self.total() / self.lps
+
+    def total(self):
+        """exposure lines x analogue gain factor"""
+        return self.exposure * self.gain / self.c["gain_unit"]
+
+    def total_max(self, vb):
+        return (self.h + vb - self.m["exp_margin"]) * self.c["gain_max"] / self.c["gain_unit"]
+
+    def frame_time(self):
+        return (self.h + self.vblank) / self.lps
+
+    def exposure_s(self):
+        return self.exposure / self.lps
+
+    def gain_f(self):
+        return self.gain / self.c["gain_unit"]
+
+    def frame(self, index):
+        return self.stream.views[index]
+
+    # ---- statistics (capture thread)
+    def stats(self, frame):
+        """brightness metering and white balance from the sparse grid of Bayer cells"""
+        # the buffer is not CPU-cached: read whole lines in one go (memcpy speed) into
+        # cached memory and pick the cells from there, never element by element from the mmap
+        np.take(frame, self.stat_lines, axis=0, out=self.stat_buf)
+        buf = self.stat_buf.reshape(self.srow, 2, self.bpl)
+        v = self._decode(buf, self.sbyte, self.sshift)
+        n = len(self.sbyte) // 2
+        vals = [v[:, 0, :n], v[:, 0, n:], v[:, 1, :n], v[:, 1, n:]]
+        p = {}
+        for ch, x in zip(self.bayer, vals):
+            p[ch] = (p[ch] + x) * 0.5 if ch in p else x
+        raw_max = np.maximum(np.maximum(vals[0], vals[1]), np.maximum(vals[2], vals[3]))
+        clip = raw_max >= 0.97 * 1023
+        lsc = self.lsc_cells
+        r = np.maximum(p["r"] - self.black, 0) / self.white * lsc[..., 0]
+        g = np.maximum(p["g"] - self.black, 0) / self.white * lsc[..., 1]
+        b = np.maximum(p["b"] - self.black, 0) / self.white * lsc[..., 2]
+        st = self.state
+        self.nstats += 1
+        if self.nstats % 2 == 1:        # white balance changes slowly: every other step
+            self.awb(r, g, b, clip)
+        y = 0.3 * r * st.kr + 0.6 * g + 0.1 * b * st.kb
+        w = self.w_center
+        if st.roi is not None:
+            dx, dy = self.cell_xy[0] - st.roi[0], self.cell_xy[1] - st.roi[1]
+            w = w * 0.3 + np.exp(-(dx * dx + dy * dy) / (2 * 0.08 ** 2))
+        self.mean = float((w * y).sum() / w.sum())
+        yf = y.ravel()
+        k = int(0.98 * (yf.size - 1))
+        self.hi = float(np.partition(yf, k)[k])
+        self.clip = float(clip.mean())
+
+    def awb(self, r, g, b, clip):
+        """grey world on near-neutral blocks of 4x4 cells, brighter blocks weigh more"""
+        st = self.state
+        if st.awb_lock:
+            return
+        bh, bw = r.shape[0] // 4, r.shape[1] // 4
+        ok = (~clip).astype(np.float32)
+
+        def blocks(a):
+            return a[:bh * 4, :bw * 4].reshape(bh, 4, bw, 4).sum(axis=(1, 3))
+        n = blocks(ok)
+        R, G, B = blocks(r * ok), blocks(g * ok), blocks(b * ok)
+        valid = (n >= 8) & (G > 0.015 * np.maximum(n, 1)) & (R > 0) & (B > 0)
+        if valid.sum() < 6:
+            return
+        R, G, B, n = R[valid], G[valid], B[valid], n[valid]
+        kr, kb = st.kr, st.kb
+        for _ in range(3):
+            cr = np.log(kr * R / G)
+            cb = np.log(kb * B / G)
+            near = (np.abs(cr) < 0.3) & (np.abs(cb) < 0.3) & (np.abs(cr - cb) < 0.35)
+            if near.sum() < 4:
+                # nothing grey-looking: plain grey world on everything
+                near = np.ones_like(near)
+            wt = np.sqrt(G / n)[near]          # brighter blocks count more (white patch tendency)
+            kr = float((wt * G[near]).sum() / max((wt * R[near]).sum(), 1e-6))
+            kb = float((wt * G[near]).sum() / max((wt * B[near]).sum(), 1e-6))
+            kr, kb = min(max(kr, 0.8), 4.0), min(max(kb, 0.8), 4.0)
+        a = 0.2
+        st.kr = math.exp(math.log(st.kr) + a * (math.log(kr) - math.log(st.kr)))
+        st.kb = math.exp(math.log(st.kb) + a * (math.log(kb) - math.log(st.kb)))
+
+    def auto_exposure(self):
+        """one step of the exposure loop (after the sensor has taken the last change)"""
+        c, st = self.c, self.state
+        if self.seq < self.applied_seq + 3:
+            return
+        mean_eff = max(self.mean * st.dgain, 1e-4)
+        ratio = TARGET_Y / mean_eff
+        hi = self.hi * st.dgain
+        if hi > 0:
+            ratio = min(ratio, max(HI_TARGET / hi, ratio * HI_MAX_CUT))
+        used = self.total()
+        tmax = self.total_max(self.vb_preview)
+        self.limited = ratio > 1.15 and used >= tmax * 0.99 and st.dgain >= DGAIN_MAX * 0.99
+        self.ae_ok = 0.8 <= ratio <= 1.25 or self.limited
+        if 0.88 <= ratio <= 1.13:
+            return
+        ratio = min(max(ratio, 1 / 8), 8) ** 0.7
+        want = used * st.dgain * ratio
+        new = min(max(want, self.m["exp_min"]), tmax)
+        st.dgain = min(max(want / new, 1.0), DGAIN_MAX)
+        self.apply(*cp.split(self.m, new, self.vb_preview))
+
+    # ---- focus measure (capture thread)
+    def set_af_area(self, center, size):
+        """lines and columns of the focus area: center normalized, size = fraction of width"""
+        g = [i for i in (0, 1) if self.bayer[i] == "g"][0]     # green in even lines
+        hw = int(size * self.w / 2)
+        cx = int(center[0] * self.w)
+        cy = int(center[1] * self.h)
+        x0 = max(0, min(cx - hw, self.w - 2 * hw)) & ~1
+        y0 = max(0, min(cy - hw, self.h - 2 * hw)) & ~1
+        ys = (y0 + (np.arange(24) * (2 * hw) // 24)) & ~1
+        xs = np.arange(x0 + g, x0 + 2 * hw, 2)
+        self.af_lines = ys
+        self.af_buf = np.empty((len(ys), self.bpl), np.uint8)
+        self.af_byte, self.af_shift = self._cols(xs)
+
+    def focus_measure(self, frame):
+        """(sharpness, brightness) of the focus area: horizontal gradient energy of green"""
+        np.take(frame, self.af_lines, axis=0, out=self.af_buf)
+        g = self._decode(self.af_buf, self.af_byte, self.af_shift) - self.black
+        g = g[:, :-2] + 2 * g[:, 1:-1] + g[:, 2:]          # [1 2 1] against noise
+        d = g[:, 2:] - g[:, :-2]
+        m = max(float(g.mean()), 1.0)
+        return float((d * d).mean()) / (m * m), m / 4 / self.white
+
+    def close(self):
+        if self.stream:
+            self.stream.close()
+            self.stream = None
+        try:
+            set_ctrl(self.sd, CID_VBLANK, self.m["vblank_def"])
+        except OSError:
+            pass
+        os.close(self.sd)
+
+
+# ---------------------------------------------------------------- autofocus
+class AutoFocus:
+    """contrast autofocus: coarse sweep with early stop, fine sweep around the best position,
+    then watch the scene and sweep again when it has changed and settled"""
+    COARSE = 64
+    PARK = 250                  # lens position used when nothing is sharp (low end = far)
+    FINE = 16
+    DWELL = 2                   # frames after a lens move before a frame is measured
+
+    def __init__(self, lens, app):
+        self.lens, self.app = lens, app
+        self.state = "idle"     # idle | scan | locked
+        self.res = {}
+        self.ref = None
+        self.hist = []
+        self.t_scan = 0.0
+        self.pending = True     # sweep at the start
+
+    def trigger(self):
+        self.pending = True
+
+    def _move(self, pos, sess):
+        self.lens.set(pos)
+        self.move_seq = sess.seq
+
+    def start(self, sess):
+        self.pending = False
+        self.state = "scan"
+        self.phase = "coarse"
+        self.res = {}
+        self.t0 = time.monotonic()
+        self.queue = list(range(0, 1024, self.COARSE)) + [1023]
+        # start from the end nearer to the lens
+        if self.lens.pos is not None and self.lens.pos > 512:
+            self.queue.reverse()
+        self._move(self.queue.pop(0), sess)
+        self.app.focus_state("scan")
+
+    def scanning(self):
+        return self.state == "scan"
+
+    def step(self, sess, frame):
+        """called for every frame while scanning, every stats step otherwise"""
+        if self.pending:
+            # sweep once the exposure has settled (or after 1.5 s)
+            if sess.seq >= sess.applied_seq + 2 and (sess.ae_ok or sess.seq > 45):
+                self.start(sess)
+            return
+        if self.state == "scan":
+            if sess.seq < self.move_seq + self.DWELL:
+                return
+            s, _ = sess.focus_measure(frame)
+            self.res[self.lens.pos] = s
+            best = max(self.res, key=self.res.get)
+            if self.phase == "coarse":
+                done = not self.queue
+                # early stop: two positions past a clear peak (in the order visited)
+                seen = list(self.res.items())
+                if len(seen) >= 4:
+                    bi = max(range(len(seen)), key=lambda i: seen[i][1])
+                    if bi <= len(seen) - 3 and max(v for _, v in seen[-2:]) < 0.6 * seen[bi][1]:
+                        done = True
+                if done:
+                    self.phase = "fine"
+                    self.queue = [p for p in range(best - 3 * self.FINE, best + 3 * self.FINE + 1,
+                                                   self.FINE)
+                                  if 0 <= p <= 1023 and p not in self.res]
+                if self.queue:
+                    self._move(self.queue.pop(0), sess)
+                    return
+            elif self.queue:
+                self._move(self.queue.pop(0), sess)
+                return
+            # finished: best position, refined by a parabola through its neighbours; a curve
+            # without a clear peak (dark or featureless scene) parks the lens near infinity
+            vals = sorted(self.res.values())
+            flat = self.res[best] < 1.25 * vals[0]
+            if flat:
+                best = self.PARK
+            pos = sorted(self.res)
+            i = pos.index(best) if best in pos else 0
+            target = best
+            if not flat and 0 < i < len(pos) - 1:
+                xa, xb = pos[i - 1], pos[i + 1]
+                ya, yb, yc = self.res[xa], self.res[xb], self.res[best]
+                den = ya - 2 * yc + yb
+                if den < 0 and xb - best == best - xa:
+                    target = best + 0.5 * (ya - yb) / den * (best - xa)
+            self._move(int(round(target)), sess)
+            self.state = "locked"
+            self.ref = None
+            self.hist = []
+            self.t_scan = time.monotonic()
+            self.app.focus_state("fail" if flat else "locked")
+            print("merlin-camera: focus %s at %d after %.2f s, %d positions, sharpness %.4g"
+                  % ("flat" if flat else "found", self.lens.pos, time.monotonic() - self.t0,
+                     len(self.res), max(self.res.values())), file=sys.stderr, flush=True)
+            return
+        if self.state == "locked" and sess.seq >= self.move_seq + self.DWELL:
+            # continuous: a new sweep after the scene has changed and is steady again
+            s, y = sess.focus_measure(frame)
+            if self.ref is None:
+                self.ref = (s, y)
+                return
+            self.hist = (self.hist + [(s, y)])[-6:]
+            changed = abs(s / max(self.ref[0], 1e-9) - 1) > 0.4 or \
+                abs(y / max(self.ref[1], 1e-6) - 1) > 0.3
+            if changed and len(self.hist) == 6 and time.monotonic() - self.t_scan > 1.5:
+                ss = [h[0] for h in self.hist]
+                if max(ss) < 1.2 * min(ss):
+                    self.trigger()
+
+
+# ---------------------------------------------------------------- capture thread
+class Worker(threading.Thread):
+    def __init__(self, app):
+        super().__init__(daemon=True)
+        self.app = app
+        self.lock = threading.Lock()
+        self.want = None            # camera name to run, None = stopped
+        self.shot = False
+        self.quit = False
+        self.roi = None             # new metering/focus point (camera, (x, y)) from a tap
+        self.calibrate = False
+        self.wake = threading.Event()
+        self.states = {}
+        self.lens = None            # (camera, Lens)
+        self.af = None
+        self.no_preview = set()     # cameras whose sensor driver lacks the preview mode
+
+    def request(self, **kw):
+        with self.lock:
+            for k, v in kw.items():
+                setattr(self, k, v)
+        self.wake.set()
+
+    def state(self, name):
+        if name not in self.states:
+            self.states[name] = CamState(name, tuning(self.app.settings, name))
+        return self.states[name]
+
+    def close(self, sess):
+        self.app.retire(sess)
+        sess.close()
+
+    def open(self, name, mode=None, max_frame=PREVIEW_FRAME_TIME):
+        c = cp.CAMS[name]
+        if mode is None:
+            mode = "preview" if has_preview_mode(c) and name not in self.no_preview else "full"
+        try:
+            try:
+                sess = Session(name, mode, self.state(name), max_frame)
+            except (RuntimeError, OSError, SystemExit) as e:
+                if "busy" not in str(e).lower():
+                    raise
+                # buffers of the previous stream not released yet (the GL side still had
+                # them imported): give it a moment, then once more
+                print("merlin-camera: %s busy, retrying" % name, file=sys.stderr, flush=True)
+                time.sleep(1.0)
+                sess = Session(name, mode, self.state(name), max_frame)
+        except PreviewUnsupported as e:
+            print("merlin-camera: %s; full size instead" % e, file=sys.stderr, flush=True)
+            self.no_preview.add(name)
+            sess = Session(name, "full", self.state(name), max_frame)
+        if self.lens and self.lens[0] != name:
+            self.lens[1].close()
+            self.lens = self.af = None
+        if not self.lens and "lens" in c:
+            path = cp.find(c["lens"])
+            if path:
+                self.lens = (name, Lens(path))
+                self.af = AutoFocus(self.lens[1], self.app)     # sweeps when it starts
+        sess.set_af_area(sess.state.roi or (0.5, 0.5), 0.2 / sess.state.zoom)
+        self.app.camera_started(name, self.af is not None)
+        return sess
+
+    def drop_lens(self):
+        if self.lens:
+            self.lens[1].close()
+        self.lens = self.af = None
+
+    def run(self):
+        sess = None
+        frames = 0
+        t_stat = t_info = time.monotonic()
+        while not self.quit:
+            with self.lock:
+                want, shot, roi, calib = self.want, self.shot, self.roi, self.calibrate
+                self.roi = None
+            if sess and sess.name != want:
+                self.close(sess)
+                sess = None
+                if not want:
+                    self.drop_lens()
+            if want and not sess:
+                if not os.path.exists(cp.MEDIA) or not cp.find(cp.SENINF):
+                    self.app.status("Camera drivers are not loaded yet "
+                                    "(camera.timer loads them 75 s after boot)", error=True)
+                    self.wake.wait(3)
+                    self.wake.clear()
+                    continue
+                try:
+                    self.app.status("Starting %s ..." % NAMES[want])
+                    sess = self.open(want)
+                    frames = 0
+                    t_stat = time.monotonic()
+                except (SystemExit, OSError) as e:
+                    self.app.status("%s: %s" % (want, e), error=True)
+                    sess = None
+                    with self.lock:
+                        if self.want == want:
+                            self.want = None
+                    continue
+            if not sess:
+                self.wake.wait(1)
+                self.wake.clear()
+                continue
+            if roi and roi[0] == sess.name:
+                st = sess.state
+                st.roi = roi[1]
+                sess.set_af_area(roi[1] or (0.5, 0.5), 0.2 / st.zoom)
+                if self.af and roi[1]:
+                    self.af.trigger()           # a tap; zooming only moves the area
+            try:
+                got = sess.stream.latest(max(1.0, 3 * sess.frame_time()))
+            except OSError as e:
+                self.app.status("stream error: %s" % e, error=True)
+                self.close(sess)
+                sess = None
+                with self.lock:
+                    self.want = None
+                continue
+            if got is None:
+                self.app.status("%s: no frames" % NAMES[sess.name], error=True)
+                continue
+            idx, seq = got
+            sess.seq = seq
+            frames += 1
+            if shot and seq >= sess.applied_seq + 2 and not (self.af and self.af.scanning()):
+                with self.lock:
+                    self.shot = False
+                try:
+                    sess = self.photo(sess, idx)
+                except Exception as e:  # noqa: BLE001 - shown to the user
+                    self.app.status("photo failed: %s" % e, error=True)
+                    self.app.busy(False)
+                    if sess and not sess.stream:
+                        sess = None
+                continue
+            frame = sess.frame(idx)
+            try:
+                scanning = self.af is not None and self.af.scanning()
+                if frames % STATS_EVERY == 0:
+                    sess.stats(frame)
+                    if calib:
+                        with self.lock:
+                            self.calibrate = False
+                        self.app.shading_result(self.calibrate_shading(sess, frame))
+                    if not scanning:
+                        sess.auto_exposure()
+                if self.af and (scanning or self.af.pending or frames % STATS_EVERY == 0):
+                    self.af.step(sess, frame)
+            except OSError as e:
+                self.app.status("camera control: %s" % e, error=True)
+            # no view of the buffer may outlive this step: a mapping that stays keeps the queue
+            # busy after the stream closes (front and wide share a video node)
+            frame = None
+            self.app.offer(sess, idx)
+            now = time.monotonic()
+            if now - t_info >= 0.5:
+                t_info = now
+                self.app.info("%s  %.0f fps  1/%d s  ISO %d%s" % (
+                    NAMES[sess.name], self.app.fps, round(1 / max(sess.exposure_s(), 1e-4)),
+                    100 * sess.gain_f() * sess.state.dgain, "  (dark)" if sess.limited else ""))
+            if now - t_stat >= 5:
+                st = sess.state
+                print("merlin-camera: %s %s %.1f fps shown, %.1f frames/s taken, exposure %d lines "
+                      "(%.4f s), gain %.2fx, dgain %.2f, frame %.3f s, mean %.3f, p98 %.3f, "
+                      "clipped %.1f%%, wb R x%.2f B x%.2f, focus %s, preview %s, render %s, "
+                      "cpu %.0f%%" % (
+                          sess.name, sess.mode, self.app.fps, frames / (now - t_stat),
+                          sess.exposure, sess.exposure_s(), sess.gain_f(), st.dgain,
+                          sess.frame_time(), sess.mean, sess.hi, 100 * sess.clip, st.kr, st.kb,
+                          self.lens[1].pos if self.lens else "-",
+                          self.app.preview.mode(), self.app.render_ms(), self.app.cpu()),
+                      file=sys.stderr, flush=True)
+                frames = 0
+                t_stat = now
+        if sess:
+            self.close(sess)
+        self.drop_lens()
+
+    def calibrate_shading(self, sess, frame):
+        """lens shading from a flat, evenly lit white scene: radial fit of each colour plane"""
+        np.take(frame, sess.stat_lines, axis=0, out=sess.stat_buf)
+        buf = sess.stat_buf.reshape(sess.srow, 2, sess.bpl)
+        v = sess._decode(buf, sess.sbyte, sess.sshift)
+        n = len(sess.sbyte) // 2
+        vals = [v[:, 0, :n], v[:, 0, n:], v[:, 1, :n], v[:, 1, n:]]
+        p = {}
+        for ch, x in zip(sess.bayer, vals):
+            p[ch] = (p[ch] + x) * 0.5 if ch in p else x
+        xn, yn = sess.cell_xy
+        r2 = ((2 * xn - 1) ** 2) * sess.aspect[0] + ((2 * yn - 1) ** 2) * sess.aspect[1]
+        res = {}
+        for ch in "rgb":
+            a = np.maximum(p[ch] - sess.black, 1.0)
+            if float(a.max()) > 0.95 * sess.white:
+                return "too bright: parts of the picture are clipped"
+            centre = float(np.median(a[r2 < 0.02]))
+            gain = centre / a                       # wanted correction per cell
+            # least squares of gain - 1 = k1 r^2 + k2 r^4
+            A = np.stack([r2.ravel(), (r2 * r2).ravel()], 1)
+            k, *_ = np.linalg.lstsq(A, gain.ravel() - 1, rcond=None)
+            res[ch] = k
+        kg = res["g"]
+        corner = float(kg[0] + kg[1])
+        if corner <= 0.05:
+            return "no fall-off found: is the scene flat and evenly lit?"
+        share = float(min(max(kg[0] / corner, 0.0), 1.0))
+        rgb = [float((res[ch][0] + res[ch][1]) / corner) for ch in "rgb"]
+        t = sess.state.tune
+        t["lsc"] = (round(corner, 3), round(share, 3))
+        t["lsc_rgb"] = [round(x, 3) for x in rgb]
+        sess.lsc_cells = shading(t, xn, yn, sess.aspect)
+        return dict(cam=sess.name, lsc=t["lsc"], lsc_rgb=t["lsc_rgb"])
+
+    # ---- photo
+    def photo(self, sess, idx):
+        """one full-size frame developed on the GPU; returns the session to go on with"""
+        app = self.app
+        t0 = app.shot_t or time.monotonic()
+        app.busy(True)
+        st = sess.state
+        name = sess.name
+        # exposure for the photo: the preview's, or longer frames if the preview ran out
+        total = sess.total() / sess.lps                     # seconds x gain
+        dgain = st.dgain
+        if sess.limited or dgain > 1.01:
+            want = total * dgain
+            tmax_s = sess.total_max(sess.vb_photo) / sess.lps
+            total = min(want, tmax_s)
+            dgain = min(max(want / total, 1.0), DGAIN_MAX)
+        switch = sess.mode == "preview"
+        saved = (sess.vblank, sess.exposure, sess.gain)
+        keep_total = st.total
+        full = None
+        try:
+            if switch:
+                sess.stream.requeue(idx)
+                self.close(sess)
+                st.total = total
+                full = Session(name, "full", st, max_frame=PHOTO_FRAME_TIME)
+                need = 1
+            else:
+                full = sess
+                changed = abs(total * sess.lps - sess.total()) > 0.02 * sess.total()
+                if changed:
+                    full.apply(*cp.split(full.m, total * full.lps, full.vb_photo))
+                    full.stream.requeue(idx)
+                    need = full.seq + 3
+                else:
+                    need = None
+            t_mode = time.monotonic()
+            while need is not None:
+                got = full.stream.latest(max(2.0, 4 * full.frame_time()))
+                if got is None:
+                    raise RuntimeError("no frame from the sensor")
+                idx, seq = got
+                full.seq = seq
+                if seq >= need:
+                    break
+                full.stream.requeue(idx)
+            info = dict(cam=name, exposure=full.exposure_s(), gain=full.gain_f(), dgain=dgain,
+                        t_frame=time.monotonic() - t0, t_mode=t_mode - t0, w=full.w, h=full.h)
+            app.flash()
+            try:
+                rgbx = app.gpu_photo(full, idx, dict(kr=st.kr, kb=st.kb, dgain=dgain,
+                                                     again=full.gain_f(),
+                                                     gain=full.gain_f() * dgain))
+            finally:
+                full.stream.requeue(idx)
+            info["t_gpu"] = time.monotonic() - t0
+        finally:
+            if switch:
+                st.total = keep_total
+                if full:
+                    self.close(full)
+            elif full:
+                full.apply(*saved)
+                st.total = keep_total
+        if switch:
+            sess = self.open(name)
+        threading.Thread(target=self.save, args=(rgbx, info, t0), daemon=True).start()
+        return sess
+
+    def save(self, rgbx, info, t0):
+        app = self.app
+        try:
+            img = Image.frombuffer("RGBX", (rgbx.shape[1], rgbx.shape[0]), rgbx, "raw", "RGBX",
+                                   0, 1)
+            d = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_PICTURES) or \
+                os.path.expanduser("~/Pictures")
+            os.makedirs(d, exist_ok=True)
+            base = time.strftime("IMG_%Y%m%d_%H%M%S")
+            path = os.path.join(d, base + ".jpg")
+            n = 1
+            while os.path.exists(path):
+                path = os.path.join(d, "%s_%d.jpg" % (base, n))
+                n += 1
+            exif = make_exif(info)
+            img.save(path + ".part", "JPEG", quality=JPEG_QUALITY, exif=exif)
+            os.rename(path + ".part", path)
+            dt = time.monotonic() - t0
+            s = 160 / max(img.width, img.height)
+            thumb = img.resize((max(1, round(img.width * s)), max(1, round(img.height * s))),
+                               Image.Resampling.BILINEAR, reducing_gap=3.0).convert("RGB")
+            print("merlin-camera: saved %s %dx%d, %s, 1/%d s, gain %.2fx x%.2f digital, "
+                  "mode switch %.2f s, frame %.2f s, GPU done %.2f s, saved %.2f s after the "
+                  "shutter" % (path, img.width, img.height, info["cam"],
+                               round(1 / max(info["exposure"], 1e-4)), info["gain"],
+                               info["dgain"], info["t_mode"], info["t_frame"], info["t_gpu"], dt),
+                  file=sys.stderr, flush=True)
+            app.saved(path, thumb)
+        except Exception as e:  # noqa: BLE001 - shown to the user
+            app.status("photo failed: %s" % e, error=True)
+        finally:
+            app.busy(False)
+
+
+def make_exif(info):
+    exif = Image.Exif()
+    now = time.strftime("%Y:%m:%d %H:%M:%S")
+    exif[0x010F] = "Xiaomi"
+    exif[0x0110] = "Redmi Note 9"
+    exif[0x0131] = "merlin-camera"
+    exif[0x0132] = now
+    exif[0x0112] = 1
+    ifd = exif.get_ifd(0x8769)
+    t = info["exposure"]
+    ifd[0x829A] = TiffImagePlugin.IFDRational(1, round(1 / t)) if t < 0.5 else \
+        TiffImagePlugin.IFDRational(round(t * 1000), 1000)
+    ifd[0x8827] = int(round(100 * info["gain"] * info["dgain"]))
+    ifd[0x9003] = now
+    ifd[0x9004] = now
+    return exif.tobytes()
+
+
+# ---------------------------------------------------------------- GPU
+# Preview: "develop" reads the raw frame (packed 8 or 10 bit, in a texture of RGBA8 texels) and
+# writes a small picture in sensor orientation, bin x bin Bayer cells per pixel (averaged, like a
+# binned sensor mode), with the whole colour pipeline; "show" zooms, rotates, mirrors, sharpens
+# and adds local contrast into the window. Photo: "unpack", "demosaic", "finish", "output" at
+# full size (see the module doc). Video: "yuv" packs the "show" result into I420.
+VERT = """#version 300 es
+void main() {
+    vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}
+"""
+HEAD = """#version 300 es
+precision highp float;
+precision highp int;
+"""
+RAW_LIB = """
+// fold > 0: tex is the CAMSV buffer itself (dma-buf), fold sensor lines of bpl bytes per row
+//           (Panfrost wants 64-byte aligned rows), every line pair there
+// fold = 0: tex holds uploaded line pairs: first lines in rows [0,ncy), second ones after
+uniform highp sampler2D tex;
+@CONSTS@
+uint word(int t, int row) {     // texel t = bytes 4t..4t+3, little-endian
+    uvec4 b = uvec4(texelFetch(tex, ivec2(t, row), 0) * 255.0 + 0.5);
+    return b.r | (b.g << 8) | (b.b << 16) | (b.a << 24);
+}
+// 8 bytes from byte off of texture row, as two little-endian words
+uvec2 words(int row, int off) {
+    int t = off >> 2;
+    uvec2 w = uvec2(word(t, row), word(t + 1, row));
+    int s = (off & 3) * 8;
+    if (s > 0) w = uvec2((w.x >> s) | (w.y << (32 - s)), w.y >> s);
+    return w;
+}
+float bitsat(uvec2 w, int p) {
+    uint m = bits == 8 ? 255u : 1023u;
+    if (p >= 32) return float((w.y >> (p - 32)) & m);
+    uint v = w.x >> p;
+    if (p + bits > 32) v |= w.y << (32 - p);
+    return float(v & m);
+}
+"""
+SHADE_LIB = """
+uniform vec4 lsc;               // corner gain - 1, share of r^2, aspect weights of x^2 and y^2
+uniform vec3 lsc_rgb;
+vec3 shade(vec2 p) {            // p: 0..1 across the sensor
+    vec2 d = p * 2.0 - 1.0;
+    float r2 = d.x * d.x * lsc.z + d.y * d.y * lsc.w;
+    return 1.0 + lsc.x * lsc_rgb * (lsc.y * r2 + (1.0 - lsc.y) * r2 * r2);
+}
+"""
+COLOR_LIB = """
+uniform mat3 ccm;               // white-balanced camera RGB -> linear sRGB
+uniform float dgain;
+uniform float scurve;
+vec3 srgb(vec3 c) {
+    return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+}
+vec3 tone(vec3 cam) {
+    vec3 x = max(ccm * (cam * dgain), 0.0);
+    // highlight shoulder on the largest channel (keeps hue): Hermite from K (slope 1) to W -> 1
+    float m = max(max(x.r, x.g), x.b);
+    const float K = 0.7, W = 1.1;
+    if (m > K) {
+        float t = min((m - K) / (W - K), 1.0);
+        float t2 = t * t, t3 = t2 * t;
+        float n = K * (2.0 * t3 - 3.0 * t2 + 1.0) + (W - K) * (t3 - 2.0 * t2 + t)
+                  + (3.0 * t2 - 2.0 * t3);
+        x *= n / m;
+    }
+    vec3 g = srgb(clamp(x, 0.0, 1.0));
+    return mix(g, g * g * (3.0 - 2.0 * g), scurve);
+}
+"""
+DEVELOP = HEAD + RAW_LIB + SHADE_LIB + COLOR_LIB + """
+uniform ivec4 pat;              // positions (0..3) of R, G, G, B in a 2x2 cell
+uniform float black;
+uniform float white;
+uniform vec3 gains;
+uniform vec2 picsize;
+out vec4 color;
+// the 2 * bin pixels of line k of cell row cy, from pixel x0 on: summed per Bayer column
+vec2 linesum(int cy, int k, int x0) {
+    int row, off;
+    if (fold == 0) {
+        row = cy + k * ncy;
+        off = 0;
+    } else {
+        int y = 2 * cy + k;
+        row = int((float(y) + 0.5) / float(fold));
+        off = (y - row * fold) * bpl;
+    }
+    int bit = x0 * bits;
+    uvec2 w = words(row, off + (bit >> 3));
+    int p = bit & 7;
+    vec2 s = vec2(bitsat(w, p), bitsat(w, p + bits));
+    if (bin == 2) s += vec2(bitsat(w, p + 2 * bits), bitsat(w, p + 3 * bits));
+    return s;
+}
+void main() {
+    ivec2 o = ivec2(gl_FragCoord.xy);
+    int x0 = 2 * bin * o.x;
+    vec2 a = vec2(0.0), b = vec2(0.0);
+    for (int dy = 0; dy < bin; dy++) {
+        a += linesum(o.y * bin + dy, 0, x0);
+        b += linesum(o.y * bin + dy, 1, x0);
+    }
+    float n = float(bin * bin) * (bits == 8 ? 0.25 : 1.0);
+    float v[4];
+    v[0] = a.x / n; v[1] = a.y / n; v[2] = b.x / n; v[3] = b.y / n;
+    vec3 c = vec3(v[pat.x], 0.5 * (v[pat.y] + v[pat.z]), v[pat.w]);
+    c = min(clamp((c - black) / white, 0.0, 1.0) * gains, 1.0) * shade(gl_FragCoord.xy / picsize);
+    color = vec4(tone(c), 1.0);
+}
+"""
+FINAL_LIB = """
+uniform highp sampler2D src;    // developed picture, sensor orientation, with mipmaps
+uniform vec2 srcsize;
+uniform vec4 crop;              // part of src shown (zoom, aspect): x, y, width, height (0..1)
+uniform int rot;                // quarter turns clockwise
+uniform int mirror;
+uniform float sharp;            // unsharp mask amount, radius srad texels
+uniform float srad;
+uniform float lc;               // local contrast amount against mip level lod
+uniform float lod;
+const vec3 LW = vec3(0.299, 0.587, 0.114);
+vec2 to_src(vec2 uv) {
+    if (mirror == 1) uv.x = 1.0 - uv.x;
+    vec2 s;
+    if (rot == 0) s = uv;
+    else if (rot == 1) s = vec2(uv.y, 1.0 - uv.x);
+    else if (rot == 2) s = 1.0 - uv;
+    else s = vec2(1.0 - uv.y, uv.x);
+    return crop.xy + crop.zw * s;
+}
+vec3 final_px(vec2 uv) {
+    vec2 s = to_src(uv);
+    vec2 t = srad / srcsize;
+    vec3 c = textureLod(src, s, 0.0).rgb;
+    vec3 n = 0.25 * (textureLod(src, s + vec2(t.x, 0.0), 0.0).rgb +
+                     textureLod(src, s - vec2(t.x, 0.0), 0.0).rgb +
+                     textureLod(src, s + vec2(0.0, t.y), 0.0).rgb +
+                     textureLod(src, s - vec2(0.0, t.y), 0.0).rgb);
+    float l = dot(c, LW);
+    float lb = dot(textureLod(src, s, lod).rgb, LW);
+    float add = clamp(sharp * (l - dot(n, LW)), -0.1, 0.1) + lc * (l - lb) * 4.0 * l * (1.0 - l);
+    return clamp(c + add, 0.0, 1.0);
+}
+"""
+SHOW = HEAD + FINAL_LIB + """
+uniform vec4 viewport;          // x, y, width, height in pixels
+uniform vec2 img;               // shown picture size (after rotation), any unit
+out vec4 color;
+void main() {
+    float s = min(viewport.z / img.x, viewport.w / img.y);
+    vec2 size = img * s;
+    vec2 off = (viewport.zw - size) * 0.5;
+    vec2 fc = vec2(gl_FragCoord.x - viewport.x, viewport.w - (gl_FragCoord.y - viewport.y));
+    vec2 uv = (fc - off) / size;
+    if (uv.x < 0.0 || uv.y < 0.0 || uv.x >= 1.0 || uv.y >= 1.0) {
+        color = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
+    color = vec4(final_px(uv), 1.0);
+}
+"""
+OUTPUT = HEAD + FINAL_LIB + """
+uniform vec2 outsize;           // row 0 of the target = top of the picture
+out vec4 color;
+void main() {
+    color = vec4(final_px(gl_FragCoord.xy / outsize), 1.0);
+}
+"""
+YUV = HEAD + FINAL_LIB + """
+uniform ivec2 vsize;            // video width, height; target: vsize.x / 4 x vsize.y * 3 / 2
+out vec4 color;
+const mat3 RGB2YUV = mat3(0.1826, -0.1006, 0.4392,     // BT.709, limited range (columns)
+                          0.6142, -0.3386, -0.3989,
+                          0.0620, 0.4392, -0.0403);
+vec3 yuv(vec2 uv) {
+    return RGB2YUV * final_px(uv) + vec3(16.0, 128.0, 128.0) / 255.0;
+}
+void main() {
+    ivec2 o = ivec2(gl_FragCoord.xy);
+    int W = vsize.x, H = vsize.y;
+    vec4 r;
+    if (o.y < H) {
+        for (int k = 0; k < 4; k++)
+            r[k] = yuv((vec2(float(4 * o.x + k), float(o.y)) + 0.5) / vec2(vsize)).x;
+    } else {
+        int q = W * H / 4;
+        for (int k = 0; k < 4; k++) {
+            int i = (o.y - H) * W + 4 * o.x + k;
+            int plane = i < q ? 1 : 2;
+            if (i >= q) i -= q;
+            int cy = i / (W / 2), cx = i - cy * (W / 2);
+            vec2 uv = (vec2(float(2 * cx), float(2 * cy)) + 1.0) / vec2(vsize);
+            r[k] = yuv(uv)[plane];
+        }
+    }
+    color = r;
+}
+"""
+UNPACK = HEAD + RAW_LIB + SHADE_LIB + """
+uniform vec4 cfa_gain;          // white balance gain per position in the 2x2 cell
+uniform float black;
+uniform float white;
+uniform vec2 size;
+out vec4 color;
+void main() {
+    ivec2 o = ivec2(gl_FragCoord.xy);
+    int row = int((float(o.y) + 0.5) / float(fold));
+    int bit = o.x * bits;
+    uvec2 w = words(row, (o.y - row * fold) * bpl + (bit >> 3));
+    float v = bitsat(w, bit & 7) * (bits == 8 ? 4.0 : 1.0);
+    int p = ((o.y & 1) << 1) | (o.x & 1);
+    v = min(clamp((v - black) / white, 0.0, 1.0) * cfa_gain[p], 1.0);
+    vec3 s = shade((vec2(o) + 0.5) / size);
+    color = vec4(v * (p == rpos ? s.r : (p == bpos ? s.b : s.g)), 0.0, 0.0, 1.0);
+}
+"""
+DEMOSAIC = HEAD + """
+// Malvar-He-Cutler (2004) linear demosaic, 5x5, blended with bilinear by mhc (its gradient
+// terms amplify noise: less of them at high gain)
+uniform highp sampler2D cfa;
+uniform ivec2 size;
+uniform int rpos;
+uniform int bpos;
+uniform float mhc;
+out vec4 color;
+float f(ivec2 p) {              // mirrored at the edges, keeps the Bayer phase
+    ivec2 m = size - 1;
+    p = m - abs(m - abs(p));
+    return texelFetch(cfa, p, 0).r;
+}
+void main() {
+    ivec2 o = ivec2(gl_FragCoord.xy);
+    int p = ((o.y & 1) << 1) | (o.x & 1);
+    float C = f(o);
+    float N1 = f(o + ivec2(0, -1)), S1 = f(o + ivec2(0, 1));
+    float W1 = f(o + ivec2(-1, 0)), E1 = f(o + ivec2(1, 0));
+    float N2 = f(o + ivec2(0, -2)), S2 = f(o + ivec2(0, 2));
+    float W2 = f(o + ivec2(-2, 0)), E2 = f(o + ivec2(2, 0));
+    float D = f(o + ivec2(-1, -1)) + f(o + ivec2(1, -1)) + f(o + ivec2(-1, 1)) + f(o + ivec2(1, 1));
+    float X2 = N2 + S2 + W2 + E2;
+    float gat = mix((N1 + S1 + W1 + E1) * 0.25,
+                    (4.0 * C + 2.0 * (N1 + S1 + W1 + E1) - X2) * 0.125, mhc);
+    float opp = mix(D * 0.25, (6.0 * C + 2.0 * D - 1.5 * X2) * 0.125, mhc);
+    float hor = mix((W1 + E1) * 0.5,
+                    (5.0 * C + 4.0 * (W1 + E1) - (W2 + E2) - D + 0.5 * (N2 + S2)) * 0.125, mhc);
+    float ver = mix((N1 + S1) * 0.5,
+                    (5.0 * C + 4.0 * (N1 + S1) - (N2 + S2) - D + 0.5 * (W2 + E2)) * 0.125, mhc);
+    vec3 rgb;
+    if (p == rpos) rgb = vec3(C, gat, opp);
+    else if (p == bpos) rgb = vec3(opp, gat, C);
+    else if ((rpos ^ p) == 1) rgb = vec3(hor, C, ver);     // red left and right of this green
+    else rgb = vec3(ver, C, hor);
+    color = vec4(max(rgb, 0.0), 1.0);
+}
+"""
+FINISH = HEAD + COLOR_LIB + """
+// edge-aware denoise, then colour matrix and tone curve. Luma: 5x5 bilateral. Colour (as
+// rgb / luma): 9x9 area in 25 taps guided by luma, mixed with the colour of a mip level (low
+// resolution) where that level's luma matches this pixel's (no bleeding across edges).
+uniform highp sampler2D lin;    // with mipmaps
+uniform ivec2 size;
+uniform vec2 noise;             // variance = noise.x * signal + noise.y
+uniform float lk;               // range width of the luma filter, in noise sigmas
+uniform float ck;               // and of the colour one
+uniform float clod;             // mip level of the low-resolution colour
+uniform float cmix;             // its weight
+uniform float keep;             // share of the unfiltered luma kept (texture)
+out vec4 color;
+vec3 L(ivec2 p) { return texelFetch(lin, clamp(p, ivec2(0), size - 1), 0).rgb; }
+float Y(vec3 c) { return dot(c, vec3(0.25, 0.5, 0.25)); }
+void main() {
+    ivec2 o = ivec2(gl_FragCoord.xy);
+    vec3 c0 = L(o);
+    float y0 = Y(c0);
+    float var = noise.x * max(y0, 0.0) + noise.y;
+    float il = 1.0 / (2.0 * lk * lk * var), ic = 1.0 / (2.0 * ck * ck * var);
+    float sy = 0.0, sw = 0.0;
+    for (int dy = -2; dy <= 2; dy++)
+        for (int dx = -2; dx <= 2; dx++) {
+            float y = Y(L(o + ivec2(dx, dy)));
+            float d = y - y0;
+            float w = exp(-d * d * il - float(dx * dx + dy * dy) * 0.2);
+            sy += w * y;
+            sw += w;
+        }
+    float yd = mix(sy / sw, y0, keep);
+    vec3 cs = vec3(0.0);
+    float ys = 0.0;
+    for (int dy = -2; dy <= 2; dy++)
+        for (int dx = -2; dx <= 2; dx++) {
+            vec3 c = L(o + 2 * ivec2(dx, dy));
+            float d = Y(c) - yd;
+            float w = exp(-d * d * ic);
+            cs += w * c;
+            ys += w * Y(c);
+        }
+    vec3 ratio = ys > 1e-5 ? cs / ys : vec3(1.0);
+    vec3 cm = textureLod(lin, (vec2(o) + 0.5) / vec2(size), clod).rgb;
+    float ym = Y(cm);
+    float dm = ym - yd;
+    float wm = cmix * exp(-dm * dm * ic * 0.5);
+    if (ym > 1e-5) ratio = mix(ratio, cm / ym, wm);
+    color = vec4(tone(max(ratio * yd, 0.0)), 1.0);
+}
+"""
+PIC_WIDTH = 1400                # "develop" bins 2x2 cells when the sensor has more cells across
+
+EGL_EXTENSIONS = 0x3055
+EGL_WIDTH, EGL_HEIGHT, EGL_NONE = 0x3057, 0x3056, 0x3038
+EGL_LINUX_DMA_BUF_EXT = 0x3270
+EGL_LINUX_DRM_FOURCC_EXT = 0x3271
+EGL_DMA_BUF_PLANE0_FD_EXT, EGL_DMA_BUF_PLANE0_OFFSET_EXT, EGL_DMA_BUF_PLANE0_PITCH_EXT = \
+    0x3272, 0x3273, 0x3274
+DRM_FORMAT_ABGR8888 = 0x34324241    # bytes R, G, B, A in memory order
+ROW_ALIGN = 64                      # Panfrost refuses linear imports with other row strides
+GL_R16F, GL_RGBA16F = 0x822D, 0x881A
+
+
+def _params(filt, min_filt=None):
+    gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_MIN_FILTER, min_filt or filt)
+    gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_MAG_FILTER, filt)
+    for p in (gl.GL_TEXTURE_WRAP_S, gl.GL_TEXTURE_WRAP_T):
+        gl.glTexParameteri(gl.GL_TEXTURE_2D, p, gl.GL_CLAMP_TO_EDGE)
+
+
+def _texture(fmt, w, h, levels=1, filt=gl.GL_NEAREST):
+    t = gl.glGenTextures(1)
+    gl.glBindTexture(gl.GL_TEXTURE_2D, t)
+    gl.glTexStorage2D(gl.GL_TEXTURE_2D, levels, fmt, w, h)
+    _params(filt, gl.GL_LINEAR_MIPMAP_LINEAR if levels > 1 else None)
+    return t
+
+
+def _fbo(tex):
+    f = gl.glGenFramebuffers(1)
+    gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, f)
+    gl.glFramebufferTexture2D(gl.GL_FRAMEBUFFER, gl.GL_COLOR_ATTACHMENT0, gl.GL_TEXTURE_2D, tex, 0)
+    s = gl.glCheckFramebufferStatus(gl.GL_FRAMEBUFFER)
+    if s != gl.GL_FRAMEBUFFER_COMPLETE:
+        gl.glDeleteFramebuffers(1, [f])
+        raise RuntimeError("framebuffer incomplete (0x%x)" % s)
+    return f
+
+
+def _levels(w, h):
+    return int(math.floor(math.log2(max(w, h)))) + 1
+
+
+class DmaBufImport:
+    """EGLImages of V4L2 buffers in the EGL display current in this thread (GTK's)"""
+
+    def __init__(self):
+        vp = ctypes.c_void_p
+        egl = self.egl = ctypes.CDLL("libEGL.so.1")
+        egl.eglGetCurrentDisplay.restype = vp
+        egl.eglGetProcAddress.restype = vp
+        egl.eglGetProcAddress.argtypes = [ctypes.c_char_p]
+        egl.eglQueryString.restype = ctypes.c_char_p
+        egl.eglQueryString.argtypes = [vp, ctypes.c_int]
+        egl.eglGetError.restype = ctypes.c_int
+        self.dpy = egl.eglGetCurrentDisplay()
+        if not self.dpy:
+            raise RuntimeError("no current EGL display")
+        ext = (egl.eglQueryString(self.dpy, EGL_EXTENSIONS) or b"").decode()
+        if "EGL_EXT_image_dma_buf_import" not in ext:
+            raise RuntimeError("no EGL_EXT_image_dma_buf_import")
+
+        def fn(name, *sig):
+            p = egl.eglGetProcAddress(name)
+            if not p:
+                raise RuntimeError("no %s" % name.decode())
+            return ctypes.CFUNCTYPE(*sig)(p)
+        self.create = fn(b"eglCreateImageKHR", vp, vp, vp, ctypes.c_uint, vp,
+                         ctypes.POINTER(ctypes.c_int))
+        self.destroy = fn(b"eglDestroyImageKHR", ctypes.c_uint, vp, vp)
+        self.target = fn(b"glEGLImageTargetTexture2DOES", None, ctypes.c_uint, vp)
+
+    @staticmethod
+    def fold(bpl, h, max_size):
+        """sensor lines per RGBA8 texture row so that rows are 64-byte aligned, or None"""
+        for f in range(2, 65, 2):       # even: both lines of a pair in one texture row
+            if (f * bpl) % ROW_ALIGN == 0 and f * bpl // 4 + 1 <= max_size and h // f <= max_size:
+                return f
+        return None
+
+    def texture(self, fd, fold, bpl, h):
+        """GL texture of the whole buffer behind fd (fold lines per row), and its EGLImage"""
+        a = (ctypes.c_int * 13)(EGL_WIDTH, fold * bpl // 4, EGL_HEIGHT, h // fold,
+                                EGL_LINUX_DRM_FOURCC_EXT, DRM_FORMAT_ABGR8888,
+                                EGL_DMA_BUF_PLANE0_FD_EXT, fd, EGL_DMA_BUF_PLANE0_OFFSET_EXT, 0,
+                                EGL_DMA_BUF_PLANE0_PITCH_EXT, fold * bpl, EGL_NONE)
+        img = self.create(self.dpy, None, EGL_LINUX_DMA_BUF_EXT, None, a)
+        if not img:
+            raise RuntimeError("eglCreateImage failed (0x%x)" % self.egl.eglGetError())
+        tex = gl.glGenTextures(1)
+        gl.glBindTexture(gl.GL_TEXTURE_2D, tex)
+        self.target(gl.GL_TEXTURE_2D, img)
+        err = gl.glGetError()
+        if err:
+            gl.glDeleteTextures(1, [tex])
+            self.destroy(self.dpy, img)
+            raise RuntimeError("glEGLImageTargetTexture2DOES failed (0x%x)" % err)
+        _params(gl.GL_NEAREST)
+        return tex, img
+
+
+def _program(frag, names):
+    prog = gl.glCreateProgram()
+    for kind, src in ((gl.GL_VERTEX_SHADER, VERT), (gl.GL_FRAGMENT_SHADER, frag)):
+        sh = gl.glCreateShader(kind)
+        gl.glShaderSource(sh, src)
+        gl.glCompileShader(sh)
+        if not gl.glGetShaderiv(sh, gl.GL_COMPILE_STATUS):
+            raise RuntimeError(gl.glGetShaderInfoLog(sh).decode(errors="replace"))
+        gl.glAttachShader(prog, sh)
+        gl.glDeleteShader(sh)
+    gl.glLinkProgram(prog)
+    if not gl.glGetProgramiv(prog, gl.GL_LINK_STATUS):
+        raise RuntimeError(gl.glGetProgramInfoLog(prog).decode(errors="replace"))
+    return prog, {n: gl.glGetUniformLocation(prog, n) for n in names}
+
+
+FINAL_U = ("src", "srcsize", "crop", "rot", "mirror", "sharp", "srad", "lc", "lod")
+COLOR_U = ("ccm", "dgain", "scurve")
+SHADE_U = ("lsc", "lsc_rgb")
+
+
+def _consts(**kw):
+    return "".join("const int %s = %d;\n" % kv for kv in kw.items())
+
+
+def set_color(L, tune, dgain):
+    gl.glUniformMatrix3fv(L["ccm"], 1, gl.GL_TRUE, np.asarray(tune["ccm"], np.float32))
+    gl.glUniform1f(L["dgain"], float(dgain))
+    gl.glUniform1f(L["scurve"], SCURVE)
+
+
+def set_shade(L, tune, w, h):
+    d2 = float(w * w + h * h)
+    gl.glUniform4f(L["lsc"], float(tune["lsc"][0]), float(tune["lsc"][1]), w * w / d2, h * h / d2)
+    gl.glUniform3f(L["lsc_rgb"], *[float(x) for x in tune["lsc_rgb"]])
+
+
+def set_final(L, tex, size, crop, rot, mirror, sharp, srad):
+    gl.glActiveTexture(gl.GL_TEXTURE0)
+    gl.glBindTexture(gl.GL_TEXTURE_2D, tex)
+    gl.glUniform1i(L["src"], 0)
+    gl.glUniform2f(L["srcsize"], float(size[0]), float(size[1]))
+    gl.glUniform4f(L["crop"], *[float(x) for x in crop])
+    gl.glUniform1i(L["rot"], rot)
+    gl.glUniform1i(L["mirror"], mirror)
+    gl.glUniform1f(L["sharp"], sharp)
+    gl.glUniform1f(L["srad"], srad)
+    gl.glUniform1f(L["lc"], LOCAL_CONTRAST)
+    # local contrast against a blur of about 1/40 of the picture width
+    gl.glUniform1f(L["lod"], max(0.0, math.log2(size[0] * crop[2] / 40.0)))
+
+
+def draw_strips(w, h, rows=STRIP_ROWS):
+    """one full-screen triangle in horizontal strips, each its own GPU job"""
+    gl.glViewport(0, 0, w, h)
+    gl.glEnable(gl.GL_SCISSOR_TEST)
+    for y in range(0, h, rows):
+        gl.glScissor(0, y, w, min(rows, h - y))
+        gl.glDrawArrays(gl.GL_TRIANGLES, 0, 3)
+        gl.glFlush()
+    gl.glDisable(gl.GL_SCISSOR_TEST)
+
+
+def view_crop(w, h, zoom, rot, aspect=None):
+    """part of the sensor picture shown: centred zoom, and a crop to aspect (width/height of the
+    shown picture after rotation) if given"""
+    cw = ch = 1.0 / zoom
+    if aspect:
+        shown = (h * ch) / (w * cw) if rot % 2 else (w * cw) / (h * ch)
+        if shown > aspect:          # too wide: narrow the shown width
+            if rot % 2:
+                ch *= aspect / shown
+            else:
+                cw *= aspect / shown
+        else:
+            if rot % 2:
+                cw *= shown / aspect
+            else:
+                ch *= shown / aspect
+    return (0.5 - cw / 2, 0.5 - ch / 2, cw, ch)
+
+
+class Renderer:
+    """GL side (any current GLES 3 context; Preview puts it in a Gtk.GLArea).
+
+    Zero-copy: each V4L2 buffer is exported as a dma-buf and imported once as a texture, so the
+    shader reads the frame where the camera wrote it. A buffer stays out of the driver until the
+    next one has been developed and the GPU is done with it (fence). If the import does not
+    work, every frame is uploaded instead (every Nth line pair)."""
+
+    def __init__(self, zero_copy=True):
+        self.dev = None             # "develop" is compiled per camera (layout)
+        self.show, self.sloc = _program(SHOW, FINAL_U + ("viewport", "img"))
+        self.vao = gl.glGenVertexArrays(1)
+        self.max_size = int(gl.glGetIntegerv(gl.GL_MAX_TEXTURE_SIZE))
+        self.utex = gl.glGenTextures(1)         # upload path: line pairs
+        gl.glBindTexture(gl.GL_TEXTURE_2D, self.utex)
+        _params(gl.GL_NEAREST)
+        self.pic = None                         # developed picture (with mipmaps)
+        self.fbo = None
+        self.zc = None
+        self.why = "off"
+        if zero_copy:
+            try:
+                self.zc = DmaBufImport()
+            except Exception as e:  # noqa: BLE001 - the upload path still works
+                self.why = str(e)
+        self.sess = None            # session the textures are laid out for
+        self.fold = 0
+        self.dtex = {}              # buffer index -> (texture, EGLImage) of sess
+        self.src = None             # texture of the newest frame
+        self.shown = None           # zero-copy: (session, buffer index, fence) last developed
+        self.have_pic = False
+        self.progs = {}             # photo programs per raw layout
+        self.rec = None
+
+    def close(self):
+        self.rec_stop()
+        self.drop()
+        gl.glDeleteTextures(1, [self.utex])
+        if self.dev:
+            gl.glDeleteProgram(self.dev)
+        gl.glDeleteProgram(self.show)
+        for k, p in self.progs.items():
+            if k != "key":
+                gl.glDeleteProgram(p[0])
+
+    def release(self):
+        """give the last developed buffer back to the driver once the GPU is done with it"""
+        if not self.shown:
+            return
+        sess, idx, sync = self.shown
+        self.shown = None
+        gl.glClientWaitSync(sync, gl.GL_SYNC_FLUSH_COMMANDS_BIT, 100_000_000)
+        gl.glDeleteSync(sync)
+        st = sess.stream
+        if st:
+            st.requeue(idx)
+
+    def drop(self):
+        """forget everything of self.sess"""
+        self.release()
+        for tex, img in self.dtex.values():
+            gl.glDeleteTextures(1, [tex])
+            self.zc.destroy(self.zc.dpy, img)
+        self.dtex = {}
+        self.sess = self.src = None
+        self.have_pic = False
+        if self.pic:
+            gl.glDeleteTextures(1, [self.pic])
+            gl.glDeleteFramebuffers(1, [self.fbo])
+            self.pic = self.fbo = None
+
+    def layout(self, sess):
+        self.drop()
+        self.sess = sess
+        self.fold = (self.zc and DmaBufImport.fold(sess.bpl, sess.h, self.max_size)) or 0
+        if self.zc and not self.fold:
+            self.why = "no row folding of %d-byte lines fits the texture limits" % sess.bpl
+        if self.fold:
+            self.ncy = (sess.h // self.fold * self.fold) // 2
+            self.bin = 2 if sess.w // 2 > PIC_WIDTH else 1
+            ny = self.ncy // self.bin
+        else:
+            # upload: RGBA8 texels of whole lines, every step-th line pair
+            gl.glBindTexture(gl.GL_TEXTURE_2D, self.utex)
+            gl.glTexImage2D(gl.GL_TEXTURE_2D, 0, gl.GL_RGBA8, (sess.bpl + 3) // 4 + 1,
+                            2 * sess.nrow, 0, gl.GL_RGBA, gl.GL_UNSIGNED_BYTE, None)
+            self.ncy = sess.nrow
+            self.bin = 1
+            ny = self.ncy
+        self.pic_size = ((sess.w // 2) // self.bin, ny)
+        if self.dev:
+            gl.glDeleteProgram(self.dev)
+            self.dev = None
+        consts = _consts(fold=self.fold, bpl=sess.bpl, ncy=self.ncy, bits=sess.bits, bin=self.bin)
+        self.dev, self.dloc = _program(DEVELOP.replace("@CONSTS@", consts),
+                                       ("tex", "pat", "black", "white", "gains", "picsize")
+                                       + COLOR_U + SHADE_U)
+        # mip levels down to the local contrast blur (1/40 of the width) and no further
+        self.pic = _texture(gl.GL_RGBA8, *self.pic_size, levels=min(_levels(*self.pic_size), 6),
+                            filt=gl.GL_LINEAR)
+        self.fbo = _fbo(self.pic)
+        self.mode = ("zero-copy" if self.fold else "upload %d of %d line pairs" % (
+            sess.nrow, sess.h // 2)) + " %dx%d" % self.pic_size
+        print("merlin-camera: %s %s %dx%d preview: %s" % (
+            sess.name, sess.mode, sess.w, sess.h, (
+                "zero-copy (dma-buf, %d lines per texture row), %dx%d picture" % (
+                    self.fold, *self.pic_size)) if self.fold else
+            "%s (%s)" % (self.mode, self.why)), file=sys.stderr, flush=True)
+
+    def use(self, sess, idx):
+        """make buffer idx of sess the newest frame; the caller keeps sess open meanwhile.
+        Returns True if the buffer stays out of the driver (zero-copy)."""
+        if self.sess is not sess:
+            self.layout(sess)
+        if self.fold:
+            if idx not in self.dtex:
+                fd = sess.stream.export(idx)
+                try:
+                    self.dtex[idx] = self.zc.texture(fd, self.fold, sess.bpl, sess.h)
+                except RuntimeError as e:
+                    self.why = "import failed: %s" % e
+                    self.drop()
+                    self.zc = None
+                    return self.use(sess, idx)
+                finally:
+                    os.close(fd)
+            self.src = self.dtex[idx][0]
+            return True
+        gl.glBindTexture(gl.GL_TEXTURE_2D, self.utex)
+        gl.glPixelStorei(gl.GL_UNPACK_ALIGNMENT, 1)
+        gl.glPixelStorei(gl.GL_UNPACK_ROW_LENGTH, 2 * sess.step * sess.bpl // 4)
+        base = sess.stream.addr[idx]
+        for k in (0, 1):
+            gl.glTexSubImage2D(gl.GL_TEXTURE_2D, 0, 0, k * sess.nrow, sess.bpl // 4, sess.nrow,
+                               gl.GL_RGBA, gl.GL_UNSIGNED_BYTE,
+                               ctypes.c_void_p(base + k * sess.bpl))
+        gl.glPixelStorei(gl.GL_UNPACK_ROW_LENGTH, 0)
+        self.src = self.utex
+        return False
+
+    def develop(self, held, idx):
+        """first pass on the newest frame; then the previous zero-copy buffer can go back"""
+        sess, st = self.sess, self.sess.state
+        fb = gl.glGetIntegerv(gl.GL_FRAMEBUFFER_BINDING)
+        gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, self.fbo)
+        gl.glViewport(0, 0, *self.pic_size)
+        gl.glUseProgram(self.dev)
+        gl.glActiveTexture(gl.GL_TEXTURE0)
+        gl.glBindTexture(gl.GL_TEXTURE_2D, self.src)
+        L = self.dloc
+        gl.glUniform1i(L["tex"], 0)
+        pat = sess.bayer
+        gpos = [i for i, ch in enumerate(pat) if ch == "g"]
+        gl.glUniform4i(L["pat"], pat.index("r"), gpos[0], gpos[1], pat.index("b"))
+        gl.glUniform1f(L["black"], float(sess.black))
+        gl.glUniform1f(L["white"], float(sess.white))
+        gl.glUniform3f(L["gains"], st.kr, 1.0, st.kb)
+        gl.glUniform2f(L["picsize"], *[float(x) for x in self.pic_size])
+        set_color(L, st.tune, st.dgain)
+        set_shade(L, st.tune, sess.w, sess.h)
+        gl.glBindVertexArray(self.vao)
+        gl.glDrawArrays(gl.GL_TRIANGLES, 0, 3)
+        gl.glBindTexture(gl.GL_TEXTURE_2D, self.pic)
+        gl.glGenerateMipmap(gl.GL_TEXTURE_2D)
+        gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, int(fb))
+        self.have_pic = True
+        if held:
+            sync = gl.glFenceSync(gl.GL_SYNC_GPU_COMMANDS_COMPLETE, 0)
+            self.release()
+            self.shown = (sess, idx, sync)
+
+    def draw(self, vp, view):
+        """second pass into the bound framebuffer, viewport vp = (x, y, w, h);
+        view = (crop, rot, mirror)"""
+        sess = self.sess
+        crop, rot, mirror = view
+        gl.glViewport(*[int(x) for x in vp])
+        gl.glUseProgram(self.show)
+        L = self.sloc
+        set_final(L, self.pic, self.pic_size, crop, rot, mirror, PREVIEW_SHARP, 1.0)
+        gl.glUniform4f(L["viewport"], *[float(x) for x in vp])
+        w2, h2 = sess.w * crop[2], sess.h * crop[3]
+        gl.glUniform2f(L["img"], *((h2, w2) if rot % 2 else (w2, h2)))
+        gl.glBindVertexArray(self.vao)
+        gl.glDrawArrays(gl.GL_TRIANGLES, 0, 3)
+        gl.glBindVertexArray(0)
+
+    # ---- photo
+    def photo_programs(self, fold, bpl, bits):
+        key = (fold, bpl, bits)
+        if self.progs.get("key") != key:
+            for k, v in self.progs.items():
+                if k != "key":
+                    gl.glDeleteProgram(v[0])
+            self.progs = {}
+            consts = _consts(fold=fold, bpl=bpl, bits=bits, ncy=0, bin=1)
+            self.progs["unpack"] = _program(
+                UNPACK.replace("@CONSTS@", consts + "uniform int rpos;\nuniform int bpos;\n"),
+                ("tex", "cfa_gain", "black", "white", "size", "rpos", "bpos") + SHADE_U)
+            self.progs["demosaic"] = _program(DEMOSAIC, ("cfa", "size", "rpos", "bpos", "mhc"))
+            self.progs["finish"] = _program(FINISH, ("lin", "size", "noise", "lk", "ck", "clod",
+                                                     "cmix", "keep") + COLOR_U)
+            self.progs["output"] = _program(OUTPUT, FINAL_U + ("outsize",))
+            self.progs["key"] = key
+        return self.progs
+
+    def photo(self, sess, idx, p):
+        """develop buffer idx of sess at full size; returns an RGBX array (rows top down)"""
+        t0 = time.monotonic()
+        w, h, st = sess.w, sess.h, sess.state
+        fold = DmaBufImport.fold(sess.bpl, h, self.max_size) or 0
+        img = None
+        if self.zc and fold:
+            fd = sess.stream.export(idx)
+            try:
+                raw, img = self.zc.texture(fd, fold, sess.bpl, h)
+            finally:
+                os.close(fd)
+        else:
+            fold = next(f for f in range(2, 65, 2) if (f * sess.bpl) % 4 == 0)
+            a = np.ascontiguousarray(sess.frame(idx)[:h // fold * fold])
+            raw = gl.glGenTextures(1)
+            gl.glBindTexture(gl.GL_TEXTURE_2D, raw)
+            gl.glPixelStorei(gl.GL_UNPACK_ALIGNMENT, 1)
+            gl.glTexImage2D(gl.GL_TEXTURE_2D, 0, gl.GL_RGBA8, fold * sess.bpl // 4, h // fold, 0,
+                            gl.GL_RGBA, gl.GL_UNSIGNED_BYTE, ctypes.c_void_p(a.ctypes.data))
+            _params(gl.GL_NEAREST)
+        texs, fbos = [raw], []
+        fb = gl.glGetIntegerv(gl.GL_FRAMEBUFFER_BINDING)
+        try:
+            P = self.photo_programs(fold, sess.bpl, sess.bits)
+            gl.glBindVertexArray(self.vao)
+            bay = sess.bayer
+            rpos, bpos = bay.index("r"), bay.index("b")
+            # 1: unpack, black level, white balance, lens shading -> one float per pixel
+            cfa = _texture(GL_R16F, w, h)
+            texs.append(cfa)
+            fbos.append(_fbo(cfa))
+            prog, L = P["unpack"]
+            gl.glUseProgram(prog)
+            gl.glActiveTexture(gl.GL_TEXTURE0)
+            gl.glBindTexture(gl.GL_TEXTURE_2D, raw)
+            gl.glUniform1i(L["tex"], 0)
+            gains = [p["kr"] if ch == "r" else (p["kb"] if ch == "b" else 1.0) for ch in bay]
+            gl.glUniform4f(L["cfa_gain"], *[float(g) for g in gains])
+            gl.glUniform1f(L["black"], float(sess.black))
+            gl.glUniform1f(L["white"], float(sess.white))
+            gl.glUniform2f(L["size"], float(w), float(h))
+            gl.glUniform1i(L["rpos"], rpos)
+            gl.glUniform1i(L["bpos"], bpos)
+            set_shade(L, st.tune, w, h)
+            draw_strips(w, h)
+            # 2: demosaic
+            ga = max(p["again"], 1.0)           # analogue gain: noise of the raw values
+            lin = _texture(GL_RGBA16F, w, h, levels=5, filt=gl.GL_LINEAR)
+            texs.append(lin)
+            fbos.append(_fbo(lin))
+            prog, L = P["demosaic"]
+            gl.glUseProgram(prog)
+            gl.glBindTexture(gl.GL_TEXTURE_2D, cfa)
+            gl.glUniform1i(L["cfa"], 0)
+            gl.glUniform2i(L["size"], w, h)
+            gl.glUniform1i(L["rpos"], rpos)
+            gl.glUniform1i(L["bpos"], bpos)
+            gl.glUniform1f(L["mhc"], min(max(1.15 - ga / 20.0, 0.4), 1.0))
+            draw_strips(w, h)
+            gl.glBindTexture(gl.GL_TEXTURE_2D, lin)
+            gl.glGenerateMipmap(gl.GL_TEXTURE_2D)
+            # 3: denoise, colour matrix, tone curve
+            ton = _texture(gl.GL_RGBA8, w, h, levels=_levels(w, h), filt=gl.GL_LINEAR)
+            texs.append(ton)
+            fbos.append(_fbo(ton))
+            prog, L = P["finish"]
+            gl.glUseProgram(prog)
+            gl.glBindTexture(gl.GL_TEXTURE_2D, lin)
+            gl.glUniform1i(L["lin"], 0)
+            gl.glUniform2i(L["size"], w, h)
+            # noise measured on the front camera at gain 15.5 (10-bit DN, white 959):
+            # variance = 2.64 S + 118, i.e. per gain unit S/5600 + (0.7 / 959)^2 of white
+            gl.glUniform2f(L["noise"], ga / 5600.0, (0.7 * ga / 959.0) ** 2 + 2e-6)
+            gl.glUniform1f(L["lk"], 2.0)
+            gl.glUniform1f(L["ck"], 3.0)
+            gl.glUniform1f(L["clod"], min(max(math.log2(ga) - 0.2, 0.0), 4.0))
+            gl.glUniform1f(L["cmix"], min(ga / 4.0, 1.0))
+            gl.glUniform1f(L["keep"], 0.3 if ga < 2 else 0.12)
+            set_color(L, st.tune, p["dgain"])
+            draw_strips(w, h)
+            gl.glBindTexture(gl.GL_TEXTURE_2D, ton)
+            gl.glGenerateMipmap(gl.GL_TEXTURE_2D)
+            # 4: local contrast, sharpening, zoom crop, rotation
+            crop, rot, mirror = p["view"]
+            cw, chh = int(round(w * crop[2])) & ~1, int(round(h * crop[3])) & ~1
+            ow, oh = (chh, cw) if rot % 2 else (cw, chh)
+            out = _texture(gl.GL_RGBA8, ow, oh)
+            texs.append(out)
+            fbos.append(_fbo(out))
+            prog, L = P["output"]
+            gl.glUseProgram(prog)
+            sharp = max(0.25, 0.75 - 0.03 * p["gain"])
+            set_final(L, ton, (w, h), crop, rot, mirror, sharp, 1.25)
+            gl.glUniform2f(L["outsize"], float(ow), float(oh))
+            draw_strips(ow, oh)
+            rgbx = np.empty((oh, ow, 4), np.uint8)
+            gl.glPixelStorei(gl.GL_PACK_ALIGNMENT, 4)
+            t1 = time.monotonic()
+            gl.glFinish()
+            t2 = time.monotonic()
+            gl.glReadPixels(0, 0, ow, oh, gl.GL_RGBA, gl.GL_UNSIGNED_BYTE,
+                            ctypes.c_void_p(rgbx.ctypes.data))
+            t3 = time.monotonic()
+            print("merlin-camera: photo on the GPU %dx%d -> %dx%d: %.0f ms to queue, %.0f ms to "
+                  "finish, %.0f ms to read back" % (w, h, ow, oh, 1000 * (t1 - t0),
+                                                    1000 * (t2 - t1), 1000 * (t3 - t2)),
+                  file=sys.stderr, flush=True)
+            return rgbx
+        finally:
+            gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, int(fb))
+            gl.glBindVertexArray(0)
+            gl.glDeleteFramebuffers(len(fbos), fbos)
+            gl.glDeleteTextures(len(texs), texs)
+            if img:
+                self.zc.destroy(self.zc.dpy, img)
+
+    # ---- video
+    # I420 is drawn into one of two textures per frame and the other one (drawn a frame
+    # earlier, so finished) is read back with glReadPixels. Measured: a pixel buffer object
+    # mapping is write-combined and reading it costs ~25 ms a frame; glReadPixels into normal
+    # memory copies at ~0.5 GB/s (~3 ms for 720p).
+    def rec_start(self, w, h):
+        if not hasattr(self, "yuv"):
+            self.yuv, self.yloc = _program(YUV, FINAL_U + ("vsize",))
+        texs = [_texture(gl.GL_RGBA8, w // 4, h * 3 // 2) for _ in range(2)]
+        fbos = [_fbo(t) for t in texs]
+        gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, 0)
+        self.rec = dict(w=w, h=h, texs=texs, fbos=fbos, i=0, drawn=[False, False])
+
+    def _rec_read(self, k, sink):
+        r = self.rec
+        gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, r["fbos"][k])
+        buf = np.empty(r["w"] * r["h"] * 3 // 2, np.uint8)
+        gl.glPixelStorei(gl.GL_PACK_ALIGNMENT, 4)
+        gl.glReadPixels(0, 0, r["w"] // 4, r["h"] * 3 // 2, gl.GL_RGBA, gl.GL_UNSIGNED_BYTE,
+                        ctypes.c_void_p(buf.ctypes.data))
+        r["drawn"][k] = False
+        sink(buf)
+
+    def rec_collect(self, sink):
+        """start of a redraw, before new GPU work is queued: read back the I420 frame drawn by
+        the previous redraw (done by now: glReadPixels waits for everything queued before)"""
+        r = self.rec
+        if not r:
+            return
+        k = 1 - r["i"] % 2
+        if r["drawn"][k]:
+            fb = gl.glGetIntegerv(gl.GL_FRAMEBUFFER_BINDING)
+            self._rec_read(k, sink)
+            gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, int(fb))
+
+    def rec_frame(self, view, sink):
+        """convert the newest picture to I420 (read back by the next redraw)"""
+        r = self.rec
+        if not r or not self.have_pic:
+            return
+        crop, rot, mirror = view
+        fb = gl.glGetIntegerv(gl.GL_FRAMEBUFFER_BINDING)
+        k = r["i"] % 2
+        gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, r["fbos"][k])
+        gl.glViewport(0, 0, r["w"] // 4, r["h"] * 3 // 2)
+        gl.glUseProgram(self.yuv)
+        L = self.yloc
+        set_final(L, self.pic, self.pic_size, crop, rot, mirror, PREVIEW_SHARP, 1.0)
+        gl.glUniform2i(L["vsize"], r["w"], r["h"])
+        gl.glBindVertexArray(self.vao)
+        gl.glDrawArrays(gl.GL_TRIANGLES, 0, 3)
+        gl.glFlush()
+        if r["drawn"][k]:                       # not collected (no redraw between): drop it
+            r["drawn"][k] = False
+        r["drawn"][k] = True
+        r["i"] += 1
+        gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, int(fb))
+
+    def rec_stop(self, sink=None):
+        r = self.rec
+        if not r:
+            return
+        fb = gl.glGetIntegerv(gl.GL_FRAMEBUFFER_BINDING)
+        k = r["i"] % 2                          # the last one drawn is 1 - k
+        if sink and r["drawn"][1 - k]:
+            self._rec_read(1 - k, sink)
+        gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, int(fb))
+        gl.glDeleteFramebuffers(2, r["fbos"])
+        gl.glDeleteTextures(2, r["texs"])
+        self.rec = None
+
+
+class Recorder:
+    """ffmpeg fed with I420 frames on stdin (wall-clock timestamps), audio from Pulse/PipeWire"""
+
+    def __init__(self, path, w, h, audio):
+        self.path = path
+        self.dropped = self.frames = 0
+        cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+               "-thread_queue_size", "64", "-use_wallclock_as_timestamps", "1",
+               "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "%dx%d" % (w, h), "-i", "pipe:0"]
+        if audio:
+            cmd += ["-thread_queue_size", "1024", "-f", "pulse", "-i", "default"]
+        cmd += ["-map", "0:v"] + (["-map", "1:a", "-c:a", "aac", "-b:a", "128k"] if audio else [])
+        cmd += ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-maxrate", "10M",
+                "-bufsize", "20M", "-pix_fmt", "yuv420p",
+                "-fps_mode", "cfr", "-r", "30", "-colorspace", "bt709", "-color_primaries",
+                "bt709", "-color_trc", "bt709", "-color_range", "tv",
+                "-shortest", "-movflags", "+faststart", path]
+        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.q = queue.Queue(maxsize=self.MAXQ)
+        self.t0 = time.monotonic()
+        self.broken = False
+        self.thread = threading.Thread(target=self._write, daemon=True)
+        self.thread.start()
+
+    MAXQ = 4
+
+    def push(self, frame):
+        if self.broken:
+            return
+        try:
+            self.q.put_nowait(frame)
+            self.frames += 1
+        except queue.Full:
+            self.dropped += 1
+
+    def _write(self):
+        fd = self.proc.stdin.fileno()
+        while True:
+            frame = self.q.get()
+            if frame is None:
+                break
+            try:
+                if not self.broken:
+                    mv = memoryview(frame).cast("B")
+                    off = 0
+                    while off < len(mv):        # os.write lets the GIL go while it copies
+                        off += os.write(fd, mv[off:])
+            except OSError:
+                self.broken = True
+
+    def stop(self):
+        self.q.put(None)
+        self.thread.join(5)
+        try:
+            self.proc.stdin.close()
+        except BrokenPipeError:
+            pass
+        try:
+            self.proc.wait(3)
+        except subprocess.TimeoutExpired:
+            self.proc.send_signal(2)        # SIGINT: ffmpeg finishes the file and exits
+            try:
+                self.proc.wait(15)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+        err = self.proc.stderr.read().decode(errors="replace").strip()
+        return self.proc.returncode, err[-300:]
+
+
+def audio_ok():
+    """does ffmpeg get sound from the session's Pulse server (PipeWire)?"""
+    try:
+        r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "pulse",
+                            "-i", "default", "-t", "0.2", "-f", "null", "-"],
+                           capture_output=True, timeout=10)
+        return r.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+class Preview:
+    """Gtk.GLArea that shows the newest CAMSV buffer through a Renderer"""
+
+    def __init__(self, app):
+        self.app = app
+        self.area = Gtk.GLArea(hexpand=True, vexpand=True, auto_render=False,
+                               has_depth_buffer=False)
+        try:
+            self.area.set_allowed_apis(Gdk.GLAPI.GLES)
+        except AttributeError:
+            pass
+        self.area.connect("realize", self.on_realize)
+        self.area.connect("unrealize", self.on_unrealize)
+        self.area.connect("render", self.on_render)
+        self.r = None
+
+    def on_realize(self, area):
+        area.make_current()
+        if area.get_error():
+            self.app.status("GL: %s" % area.get_error().message, error=True)
+            return
+        try:
+            self.r = Renderer(zero_copy=os.environ.get("MERLIN_CAMERA_UPLOAD") != "1")
+        except Exception as e:  # noqa: BLE001 - shown to the user
+            self.r = None
+            self.app.status("GL setup failed: %s" % e, error=True)
+            return
+        try:
+            names = [ctypes.cast(gl.glGetString(k), ctypes.c_char_p).value.decode()
+                     for k in (gl.GL_VERSION, gl.GL_RENDERER)]
+            print("merlin-camera: %s, %s, max texture %d" % (*names, self.r.max_size),
+                  file=sys.stderr, flush=True)
+        except Exception:  # noqa: BLE001 - only a log line
+            pass
+
+    def on_unrealize(self, area):
+        area.make_current()
+        if self.r:
+            self.r.close()
+        self.r = None
+
+    def mode(self):
+        r = self.r
+        return r.mode if r and r.sess else "-"
+
+    def forget(self, sess):
+        """main thread, when the capture thread closes sess: free its buffers' imports"""
+        if self.r and self.r.sess is sess and self.area.get_realized():
+            self.area.make_current()
+            self.r.drop()
+        return False
+
+    def run(self, fn, *args):
+        """main thread: fn(renderer, *args) with the GL context current"""
+        if not self.r or not self.area.get_realized():
+            raise RuntimeError("no GL context")
+        self.area.make_current()
+        return fn(self.r, *args)
+
+    def on_render(self, area, ctx):
+        t0 = time.perf_counter()
+        try:
+            return self._render(area)
+        finally:
+            self.app.t_render += time.perf_counter() - t0
+            self.app.n_render += 1
+
+    def _render(self, area):
+        gl.glClearColor(0, 0, 0, 1)
+        gl.glClear(gl.GL_COLOR_BUFFER_BIT)
+        r = self.r
+        if not r:
+            return True
+        vp = gl.glGetIntegerv(gl.GL_VIEWPORT)
+        if r.rec:
+            t = time.perf_counter()
+            r.rec_collect(self.app.rec_push)
+            self.app.t_rec += time.perf_counter() - t
+        got = self.app.take(r.use)          # (session, index, held) or None
+        if got:
+            r.develop(got[2], got[1])
+        if not (r.sess and r.have_pic):
+            return True
+        view = self.app.view(r.sess)
+        r.draw(vp, view)
+        if got and r.rec:
+            t = time.perf_counter()
+            r.rec_frame(view, self.app.rec_push)
+            self.app.t_rec += time.perf_counter() - t
+        return True
+
+
+# ---------------------------------------------------------------- UI
+CSS = b"""
+.camera-bar { background: black; padding: 4px 12px 14px 12px; }
+.top-bar { background: rgba(0,0,0,0.45); padding: 2px 6px; }
+.status { color: #ddd; font-size: 0.8em; }
+.status.error { color: #ff8a80; }
+.shutter { min-width: 72px; min-height: 72px; border-radius: 9999px; padding: 0;
+           background: white; border: 5px solid #bbb; }
+.shutter:active { background: #ccc; }
+.shutter:disabled { background: #666; }
+.shutter.video { background: #e53935; border-color: #ddd; }
+.shutter.recording { background: #e53935; border-radius: 16px; border-color: #ddd; }
+.round { min-width: 52px; min-height: 52px; border-radius: 9999px; padding: 0; }
+.thumb { min-width: 52px; min-height: 52px; border-radius: 9999px; padding: 0;
+         background: #222; border: 2px solid #888; }
+.zoom-pills { background: rgba(0,0,0,0.4); border-radius: 9999px; padding: 3px; }
+.zoom-pill { min-width: 38px; min-height: 38px; border-radius: 9999px; padding: 0;
+             font-size: 0.85em; font-weight: bold; background: transparent; color: white; }
+.zoom-pill.on { background: rgba(255,255,255,0.25); color: #ffd54f; }
+.mode-btn { padding: 2px 14px; font-weight: bold; background: transparent; color: #aaa; }
+.mode-btn:checked { color: #ffd54f; background: transparent; }
+.big { font-size: 3.2em; font-weight: bold; color: white;
+       text-shadow: 0 0 6px black; }
+.focus-box { border: 2px solid white; border-radius: 4px; }
+.focus-box.locked { border-color: #ffd54f; }
+.focus-box.fail { border-color: #ff7043; }
+.rec-time { background: #e53935; color: white; border-radius: 6px; padding: 2px 8px;
+            font-weight: bold; }
+"""
+
+
+class CameraApp(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
+        self.settings = self.load_settings()
+        self.worker = None
+        self.win = None
+        self.fps = 0.0
+        self._fps_n, self._fps_t = 0, time.monotonic()
+        self._cpu = (time.monotonic(), time.process_time())
+        self._glock = threading.Lock()
+        self._pend = None           # (session, buffer index) waiting for the GPU
+        self._queued = False
+        self.torch_on = False
+        self.current = self.settings.get("camera", "main")
+        if self.current not in NAMES:
+            self.current = "main"
+        self.zoom = 1.0 if self.current != "uw" else UW_FACTOR      # shown zoom (rear: 0.5..8)
+        self.mode_video = self.settings.get("mode") == "video"
+        self.timer = int(self.settings.get("timer", 0))
+        self.shot_t = None
+        self.recorder = None
+        self.rec_t0 = 0
+        self.has_af = False
+        self.mark = None            # (x, y, state, time) focus square in widget coordinates
+        self.last_path = None
+        self.audio = None
+        self.countdown = 0
+        self.t_render = self.t_rec = 0.0
+        self.n_render = 0
+        threading.Thread(target=lambda: setattr(self, "audio", audio_ok()), daemon=True).start()
+
+    # settings
+    def load_settings(self):
+        try:
+            with open(CONF) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return {}
+
+    def save_settings(self):
+        os.makedirs(os.path.dirname(CONF), exist_ok=True)
+        with open(CONF + ".tmp", "w") as f:
+            json.dump(self.settings, f, indent=1)
+        os.replace(CONF + ".tmp", CONF)
+
+    def rotation(self, cam):
+        return int(self.settings.get("rotation", {}).get(cam, DEFAULT_ROTATION.get(cam, 90))) % 360
+
+    def render_ms(self):
+        """mean time of a redraw (and of its recording part) since the last call"""
+        n = max(self.n_render, 1)
+        r = "%.1f ms" % (1000 * self.t_render / n)
+        if self.t_rec:
+            r += " (recording %.1f ms)" % (1000 * self.t_rec / n)
+        self.t_render = self.t_rec = 0.0
+        self.n_render = 0
+        return r
+
+    def cpu(self):
+        """CPU use of this process since the last call, % of one core"""
+        t, p = time.monotonic(), time.process_time()
+        t0, p0 = self._cpu
+        self._cpu = (t, p)
+        return 100 * (p - p0) / max(t - t0, 1e-3)
+
+    def crop_zoom(self, cam):
+        """digital crop factor of camera cam at the shown zoom"""
+        if cam == "uw":
+            return max(1.0, self.zoom / UW_FACTOR)
+        if cam == "main":
+            return max(1.0, self.zoom)
+        return max(1.0, self.zoom)
+
+    def view(self, sess):
+        """(crop, rotation in quarter turns, mirror) of the picture shown for sess"""
+        rot = self.rotation(sess.name) // 90
+        aspect = None
+        if self.mode_video:
+            aspect = VIDEO_SIZE[0] / VIDEO_SIZE[1] if rot % 2 else VIDEO_SIZE[1] / VIDEO_SIZE[0]
+        z = self.crop_zoom(sess.name)
+        sess.state.zoom = z
+        return view_crop(sess.w, sess.h, z, rot, aspect), rot, 1 if sess.name == "front" else 0
+
+    # window
+    def do_activate(self):
+        if self.win:
+            self.win.present()
+            return
+        prov = Gtk.CssProvider()
+        prov.load_from_data(CSS, len(CSS))
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), prov,
+                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
+        win = self.win = Adw.ApplicationWindow(application=self, title="Camera")
+        win.set_default_size(432, 936)
+
+        self.preview = Preview(self)
+        area = self.preview.area
+        tap = Gtk.GestureClick()
+        tap.connect("released", self.on_tap)
+        area.add_controller(tap)
+        pinch = Gtk.GestureZoom()
+        pinch.connect("begin", self.on_pinch_begin)
+        pinch.connect("scale-changed", self.on_pinch)
+        pinch.connect("end", lambda *_: self.big_label(""))
+        area.add_controller(pinch)
+        self.pinch = pinch
+
+        # top bar: torch, timer, status, menu
+        top = Gtk.Box(spacing=4, valign=Gtk.Align.START)
+        top.add_css_class("top-bar")
+        self.torch_btn = Gtk.ToggleButton(icon_name="media-flash-symbolic", tooltip_text="Torch")
+        self.torch_btn.add_css_class("flat")
+        self.torch_btn.connect("toggled", self.on_torch_toggled)
+        top.append(self.torch_btn)
+        self.timer_btn = Gtk.Button(tooltip_text="Self-timer")
+        self.timer_btn.add_css_class("flat")
+        self.timer_btn.connect("clicked", self.on_timer_clicked)
+        top.append(self.timer_btn)
+        self.status_lbl = Gtk.Label(label="", hexpand=True, xalign=0.5, wrap=True)
+        self.status_lbl.add_css_class("status")
+        top.append(self.status_lbl)
+        menu = Gio.Menu()
+        menu.append("Rotate picture", "app.rotate")
+        menu.append("Depth camera", "app.camera::depth")
+        menu.append("Measure lens shading (flat white scene)", "app.calibrate-shading")
+        mb = Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu)
+        mb.add_css_class("flat")
+        top.append(mb)
+
+        overlay = Gtk.Overlay(child=area, vexpand=True)
+        self.marks = Gtk.Fixed(can_target=False, hexpand=True, vexpand=True)
+        self.focus_box = Gtk.Box(width_request=64, height_request=64, visible=False)
+        self.focus_box.add_css_class("focus-box")
+        self.marks.put(self.focus_box, 0, 0)
+        overlay.add_overlay(self.marks)
+        overlay.add_overlay(top)
+        self.rec_lbl = Gtk.Label(label="", valign=Gtk.Align.START, halign=Gtk.Align.CENTER,
+                                 margin_top=44, visible=False, can_target=False)
+        self.rec_lbl.add_css_class("rec-time")
+        overlay.add_overlay(self.rec_lbl)
+        self.big = Gtk.Label(label="", valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER,
+                             can_target=False)
+        self.big.add_css_class("big")
+        overlay.add_overlay(self.big)
+        self.spinner = Gtk.Spinner(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER,
+                                   width_request=48, height_request=48, visible=False,
+                                   can_target=False)
+        overlay.add_overlay(self.spinner)
+        pills = Gtk.Box(spacing=2, halign=Gtk.Align.CENTER, valign=Gtk.Align.END,
+                        margin_bottom=14)
+        pills.add_css_class("zoom-pills")
+        self.pills = {}
+        for z, label in ((UW_FACTOR, ".5"), (1.0, "1×"), (2.0, "2×")):
+            b = Gtk.Button(label=label)
+            b.add_css_class("zoom-pill")
+            b.connect("clicked", lambda _b, z=z: self.set_zoom(z))
+            pills.append(b)
+            self.pills[z] = b
+        self.pill_box = pills
+        overlay.add_overlay(pills)
+
+        # bottom: photo/video, thumbnail - shutter - switch camera
+        modes = Gtk.Box(halign=Gtk.Align.CENTER, spacing=6)
+        self.photo_btn = Gtk.ToggleButton(label="PHOTO")
+        self.video_btn = Gtk.ToggleButton(label="VIDEO", group=self.photo_btn)
+        for b, v in ((self.photo_btn, False), (self.video_btn, True)):
+            b.add_css_class("mode-btn")
+            b.add_css_class("flat")
+            b.connect("toggled", lambda b, v=v: b.get_active() and self.set_mode(v))
+            modes.append(b)
+        self.thumb = Gtk.Button(tooltip_text="Open the last photo or video",
+                                valign=Gtk.Align.CENTER)
+        self.thumb.add_css_class("thumb")
+        self.thumb_pic = Gtk.Picture(content_fit=Gtk.ContentFit.COVER, width_request=48,
+                                     height_request=48)
+        self.thumb.set_child(self.thumb_pic)
+        self.thumb.connect("clicked", self.on_thumb)
+        self.shutter = Gtk.Button(halign=Gtk.Align.CENTER, tooltip_text="Take a photo")
+        self.shutter.add_css_class("shutter")
+        self.shutter.connect("clicked", lambda *_: self.on_shutter())
+        flip = Gtk.Button(icon_name="object-flip-horizontal-symbolic",
+                          tooltip_text="Front / rear camera", valign=Gtk.Align.CENTER)
+        flip.add_css_class("round")
+        flip.connect("clicked", self.on_flip)
+        row = Gtk.CenterBox()
+        row.set_start_widget(self.thumb)
+        row.set_center_widget(self.shutter)
+        row.set_end_widget(flip)
+        bar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        bar.add_css_class("camera-bar")
+        bar.append(modes)
+        bar.append(row)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        box.append(overlay)
+        box.append(bar)
+        self.toasts = Adw.ToastOverlay(child=box)
+        win.set_content(self.toasts)
+
+        for name, cb, ptype in (
+                ("shutter", lambda *_: self.on_shutter(force_photo=True), None),
+                ("camera", self.on_camera_action, "s"),
+                ("torch", self.on_torch_action, "b"),
+                ("zoom", lambda a, p: self.set_zoom(p.get_double()), "d"),
+                ("focus", self.on_focus_action, "(dd)"),
+                ("mode", lambda a, p: self.set_mode(p.get_string() == "video"), "s"),
+                ("record", lambda *_: self.toggle_record(), None),
+                ("timer", lambda a, p: self.set_timer(p.get_int32()), "i"),
+                ("rotate", self.on_rotate, None),
+                ("calibrate-shading", lambda *_: self.worker.request(calibrate=True), None)):
+            a = Gio.SimpleAction.new(name, GLib.VariantType.new(ptype) if ptype else None)
+            a.connect("activate", cb)
+            self.add_action(a)
+
+        win.connect("close-request", self.on_close)
+        self.worker = Worker(self)
+        self.worker.start()
+        self.watch_visibility()
+        (self.video_btn if self.mode_video else self.photo_btn).set_active(True)
+        self.set_timer(self.timer)
+        win.present()
+        self.select(self.current)
+        threading.Thread(target=self.load_last_thumb, daemon=True).start()
+        GLib.timeout_add(250, self.tick)
+
+    def select(self, name):
+        if name != self.current and self.recorder:
+            self.stop_record()
+        self.current = name
+        self.settings["camera"] = name
+        self.save_settings()
+        self.torch_btn.set_sensitive(name in REAR)
+        if name not in REAR and self.torch_on:
+            self.torch_btn.set_active(False)
+        self.shutter.set_sensitive(True)
+        self.pill_box.set_visible(name in ("main", "uw"))
+        if name in ("front", "depth"):
+            self.zoom = 1.0
+        self.update_pills()
+        self.mark = None
+        self.draw_marks()
+        self.worker.request(shot=False)
+        self.update_running()
+
+    def camera_started(self, name, af):
+        def f():
+            self.has_af = af
+            return False
+        GLib.idle_add(f)
+
+    def on_camera_action(self, action, param):
+        name = param.get_string()
+        if name in NAMES:
+            if name == "uw":
+                self.zoom = UW_FACTOR
+            elif name == "main":
+                self.zoom = max(self.zoom, 1.0)
+            self.select(name)
+
+    def on_flip(self, *_):
+        self.zoom = 1.0
+        self.select("front" if self.current in REAR else "main")
+
+    # zoom: below 1x the wide camera, from 1x the main one (rear); digital crop beyond
+    def set_zoom(self, z):
+        if self.current in ("main", "uw"):
+            z = min(max(z, UW_FACTOR), 8.0)
+            want = "uw" if z < 0.98 else "main"
+        else:
+            z = min(max(z, 1.0), 4.0)
+            want = self.current
+        self.zoom = z
+        if want != self.current:
+            self.select(want)
+        self.update_pills()
+        self.worker.request(roi=(self.current, None))
+        self.preview.area.queue_render()
+
+    def update_pills(self):
+        """the pill whose range holds the zoom is lit and shows the exact value"""
+        names = {UW_FACTOR: ".5", 1.0: "1×", 2.0: "2×"}
+        cur = max(k for k in self.pills if self.zoom >= k - 0.01)
+        for k, b in self.pills.items():
+            (b.add_css_class if k == cur else b.remove_css_class)("on")
+            exact = abs(self.zoom - k) < 0.05
+            b.set_label(names[k] if k != cur or exact else
+                        ("%.1f×" % self.zoom).lstrip("0"))
+
+    def on_pinch_begin(self, *_):
+        self.pinch_z0 = self.zoom
+
+    def on_pinch(self, gesture, scale):
+        self.set_zoom(self.pinch_z0 * scale)
+        self.big_label(("%.1f×" % self.zoom))
+
+    def big_label(self, text):
+        self.big.set_text(text)
+
+    # tap: focus and metering point
+    def preview_geometry(self):
+        """(x, y, w, h) of the picture inside the preview widget, and the view"""
+        r = self.preview.r
+        if not r or not r.sess:
+            return None
+        crop, rot, mirror = self.view(r.sess)
+        W, H = self.preview.area.get_width(), self.preview.area.get_height()
+        iw, ih = r.sess.w * crop[2], r.sess.h * crop[3]
+        if rot % 2:
+            iw, ih = ih, iw
+        s = min(W / iw, H / ih)
+        return ((W - iw * s) / 2, (H - ih * s) / 2, iw * s, ih * s), (crop, rot, mirror)
+
+    def to_sensor(self, u, v, view):
+        crop, rot, mirror = view
+        if mirror:
+            u = 1 - u
+        s = {0: (u, v), 1: (v, 1 - u), 2: (1 - u, 1 - v), 3: (1 - v, u)}[rot % 4]
+        return crop[0] + crop[2] * s[0], crop[1] + crop[3] * s[1]
+
+    def on_tap(self, gesture, n, x, y):
+        if self.pinch.is_active():
+            return
+        g = self.preview_geometry()
+        if not g:
+            return
+        (px, py, pw, ph), view = g
+        u, v = (x - px) / pw, (y - py) / ph
+        if not (0 <= u <= 1 and 0 <= v <= 1):
+            return
+        self.focus_at(u, v, x, y, view)
+
+    def on_focus_action(self, action, param):
+        u, v = param.unpack()
+        g = self.preview_geometry()
+        if g:
+            (px, py, pw, ph), view = g
+            self.focus_at(u, v, px + u * pw, py + v * ph, view)
+
+    def focus_at(self, u, v, x, y, view):
+        sx, sy = self.to_sensor(u, v, view)
+        self.worker.request(roi=(self.current, (min(max(sx, 0.05), 0.95),
+                                                min(max(sy, 0.05), 0.95))))
+        if self.has_af:         # fixed-focus cameras: metering only, no focus square
+            self.mark = [x, y, "scan", time.monotonic()]
+            self.draw_marks()
+
+    def focus_state(self, state):
+        def f():
+            if self.mark:
+                self.mark[2] = state
+                self.mark[3] = time.monotonic()
+            elif state != "scan":
+                return False
+            else:
+                w, h = self.marks.get_width(), self.marks.get_height()
+                self.mark = [w / 2, h / 2, state, time.monotonic()]
+            self.draw_marks()
+            return False
+        GLib.idle_add(f)
+
+    def draw_marks(self):
+        m, box = self.mark, self.focus_box
+        if not m:
+            box.set_visible(False)
+            return
+        x, y, state, t = m
+        for c in ("scan", "locked", "fail"):
+            (box.add_css_class if c == state else box.remove_css_class)(c)
+        s = 64 if state == "scan" else 52
+        box.set_size_request(s, s)
+        self.marks.move(box, x - s / 2, y - s / 2)
+        box.set_visible(True)
+
+    def tick(self):
+        """4 Hz: focus square fade, recording time"""
+        m = self.mark
+        if m and m[2] != "scan" and time.monotonic() - m[3] > 1.6:
+            self.mark = None
+            self.draw_marks()
+        if self.recorder:
+            s = int(time.monotonic() - self.rec_t0)
+            self.rec_lbl.set_text("● %d:%02d" % (s // 60, s % 60))
+        return True
+
+    def on_rotate(self, *_):
+        r = self.settings.setdefault("rotation", {})
+        r[self.current] = (self.rotation(self.current) + 90) % 360
+        self.save_settings()
+        self.preview.area.queue_render()
+        self.toast("%s: rotation %d degrees" % (NAMES[self.current], r[self.current]))
+
+    # torch through logind, as Phosh does
+    def set_torch(self, on):
+        try:
+            bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+            bus.call_sync("org.freedesktop.login1", "/org/freedesktop/login1/session/auto",
+                          "org.freedesktop.login1.Session", "SetBrightness",
+                          GLib.Variant("(ssu)", ("leds", "white:torch", 1 if on else 0)),
+                          None, Gio.DBusCallFlags.NONE, 3000, None)
+            self.torch_on = on
+        except GLib.Error as e:
+            self.status("torch: %s" % e.message, error=True)
+
+    def on_torch_toggled(self, btn):
+        self.set_torch(btn.get_active())
+
+    def on_torch_action(self, action, param):
+        if self.current in REAR:
+            self.torch_btn.set_active(param.get_boolean())
+
+    # timer, modes, shutter
+    def set_timer(self, s):
+        self.timer = s if s in (0, 3, 10) else 0
+        self.settings["timer"] = self.timer
+        self.save_settings()
+        if self.timer:
+            self.timer_btn.set_label("%ds" % self.timer)
+        else:
+            self.timer_btn.set_icon_name("alarm-symbolic")
+
+    def on_timer_clicked(self, *_):
+        self.set_timer({0: 3, 3: 10, 10: 0}[self.timer])
+
+    def set_mode(self, video):
+        if self.recorder and not video:
+            self.stop_record()
+        self.mode_video = video
+        self.settings["mode"] = "video" if video else "photo"
+        self.save_settings()
+        if self.video_btn.get_active() != video:
+            (self.video_btn if video else self.photo_btn).set_active(True)
+        (self.shutter.add_css_class if video else self.shutter.remove_css_class)("video")
+        self.shutter.set_tooltip_text("Start / stop recording" if video else "Take a photo")
+        self.preview.area.queue_render()
+
+    def on_shutter(self, force_photo=False):
+        if self.mode_video and not force_photo:
+            self.toggle_record()
+            return
+        if not (self.shutter.get_sensitive() and self.worker.want) or self.recorder:
+            return
+        if self.countdown:
+            return
+        if self.timer:
+            self.countdown = self.timer
+            self.big_label(str(self.countdown))
+            GLib.timeout_add(1000, self.count)
+            return
+        self.take_photo()
+
+    def count(self):
+        self.countdown -= 1
+        if self.countdown > 0:
+            self.big_label(str(self.countdown))
+            return True
+        self.big_label("")
+        self.take_photo()
+        return False
+
+    def take_photo(self):
+        if self.shutter.get_sensitive() and self.worker.want:
+            self.shutter.set_sensitive(False)
+            self.shot_t = time.monotonic()
+            self.worker.request(shot=True)
+
+    def flash(self):
+        """shutter animation (from the capture thread, when the frame is taken)"""
+        def f():
+            self.preview.area.set_opacity(0.15)
+            GLib.timeout_add(110, lambda: self.preview.area.set_opacity(1.0))
+            return False
+        GLib.idle_add(f)
+
+    def gpu_photo(self, sess, idx, p):
+        """capture thread: develop a full frame on the GPU (main thread), wait for the result"""
+        p["view"] = self.view(sess)
+        if sess.name == "front":
+            p["view"] = (p["view"][0], p["view"][1], 0)    # photos are not mirrored
+        done = threading.Event()
+        res = {}
+
+        def f():
+            try:
+                res["rgbx"] = self.preview.run(Renderer.photo, sess, idx, p)
+            except Exception as e:  # noqa: BLE001 - passed to the capture thread
+                res["err"] = e
+            done.set()
+            return False
+        GLib.idle_add(f, priority=GLib.PRIORITY_HIGH)
+        if not done.wait(20):
+            raise RuntimeError("the GPU did not answer")
+        if "err" in res:
+            raise res["err"]
+        return res["rgbx"]
+
+    # video
+    def toggle_record(self):
+        if self.recorder:
+            self.stop_record()
+        else:
+            self.start_record()
+
+    def start_record(self):
+        if not self.worker.want or not self.preview.r:
+            return
+        if not self.mode_video:
+            self.set_mode(True)
+        if self.audio is None:
+            self.audio = audio_ok()
+        rot = self.rotation(self.current) // 90
+        w, h = VIDEO_SIZE if rot % 2 else VIDEO_SIZE[::-1]
+        d = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_VIDEOS) or \
+            os.path.expanduser("~/Videos")
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, time.strftime("VID_%Y%m%d_%H%M%S.mp4"))
+        try:
+            self.recorder = Recorder(path, w, h, self.audio)
+            self.preview.run(Renderer.rec_start, w, h)
+        except Exception as e:  # noqa: BLE001 - shown to the user
+            self.status("recording: %s" % e, error=True)
+            if self.recorder:
+                self.recorder.stop()
+            self.recorder = None
+            return
+        self.rec_t0 = time.monotonic()
+        self.shutter.add_css_class("recording")
+        self.rec_lbl.set_visible(True)
+        print("merlin-camera: recording %s %dx%d, audio %s" % (path, w, h, self.audio),
+              file=sys.stderr, flush=True)
+
+    def rec_push(self, frame):
+        if self.recorder:
+            self.recorder.push(frame)
+
+    def stop_record(self):
+        rec = self.recorder
+        if not rec:
+            return
+        try:
+            self.preview.run(Renderer.rec_stop, rec.push)
+        except RuntimeError:
+            pass
+        self.recorder = None
+        self.shutter.remove_css_class("recording")
+        self.rec_lbl.set_visible(False)
+        dur = time.monotonic() - self.rec_t0
+
+        def finish():
+            rc, err = rec.stop()
+            print("merlin-camera: recorded %s, %.1f s, %d frames to the encoder (%.1f/s), %d "
+                  "dropped, ffmpeg %d %s" % (rec.path, dur, rec.frames, rec.frames / max(dur, 0.1),
+                                             rec.dropped, rc, err), file=sys.stderr, flush=True)
+            if rc == 0:
+                self.saved(rec.path, None)
+            else:
+                self.status("recording failed: %s" % err, error=True)
+        threading.Thread(target=finish, daemon=True).start()
+
+    # thumbnail
+    def load_last_thumb(self):
+        dirs = [GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_PICTURES) or
+                os.path.expanduser("~/Pictures")]
+        try:
+            files = [os.path.join(dirs[0], f) for f in os.listdir(dirs[0])
+                     if f.startswith("IMG_") and f.endswith(".jpg")]
+        except OSError:
+            return
+        if not files:
+            return
+        path = max(files, key=os.path.getmtime)
+        try:
+            img = Image.open(path)
+            img.draft("RGB", (160, 160))
+            img = img.convert("RGB")
+            img.thumbnail((160, 160))
+        except OSError:
+            return
+        GLib.idle_add(self.set_thumb, path, img)
+
+    def set_thumb(self, path, img):
+        self.last_path = path
+        if img is None:
+            self.thumb_pic.set_paintable(None)
+            self.thumb.set_icon_name("video-x-generic-symbolic")
+            return False
+        tex = Gdk.MemoryTexture.new(img.width, img.height, Gdk.MemoryFormat.R8G8B8,
+                                    GLib.Bytes.new(img.tobytes()), img.width * 3)
+        self.thumb.set_child(self.thumb_pic)
+        self.thumb_pic.set_paintable(tex)
+        return False
+
+    def on_thumb(self, *_):
+        if self.last_path and os.path.exists(self.last_path):
+            try:
+                Gio.AppInfo.launch_default_for_uri(Gio.File.new_for_path(self.last_path).get_uri(),
+                                                   None)
+            except GLib.Error as e:
+                self.status("open: %s" % e.message, error=True)
+
+    def shading_result(self, res):
+        def f():
+            if isinstance(res, str):
+                self.toast("Lens shading: %s" % res)
+                return False
+            t = self.settings.setdefault("tuning", {}).setdefault(res["cam"], {})
+            t["lsc"], t["lsc_rgb"] = res["lsc"], res["lsc_rgb"]
+            self.save_settings()
+            self.toast("Lens shading of %s: corner gain %.2f" % (NAMES[res["cam"]],
+                                                                 1 + res["lsc"][0]))
+            print("merlin-camera: lens shading %s" % res, file=sys.stderr, flush=True)
+            return False
+        GLib.idle_add(f)
+
+    # the sensor runs only while the window is shown, focused and the screen is unlocked
+    def watch_visibility(self):
+        self.locked = False
+        self._pause_id = 0
+        self.win.connect("notify::suspended", lambda *_: self.update_running())
+        self.win.connect("notify::is-active", lambda *_: self.update_running())
+        try:
+            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            bus.signal_subscribe("org.gnome.ScreenSaver", "org.gnome.ScreenSaver", "ActiveChanged",
+                                 "/org/gnome/ScreenSaver", None, Gio.DBusSignalFlags.NONE,
+                                 self.on_lock_changed)
+            r = bus.call_sync("org.gnome.ScreenSaver", "/org/gnome/ScreenSaver",
+                              "org.gnome.ScreenSaver", "GetActive", None, None,
+                              Gio.DBusCallFlags.NONE, 2000, None)
+            self.locked = bool(r.unpack()[0])
+        except GLib.Error:
+            pass
+
+    def on_lock_changed(self, conn, sender, path, iface, signal, params):
+        self.locked = bool(params.unpack()[0])
+        self.update_running()
+
+    def update_running(self):
+        win = self.win
+        shown = not win.get_property("suspended") and not self.locked
+        if shown and win.is_active():
+            if self._pause_id:
+                GLib.source_remove(self._pause_id)
+                self._pause_id = 0
+            self.worker.request(want=self.current)
+        elif not shown:
+            self.pause()
+        elif not self._pause_id:
+            # not focused: give popups and the like a moment before the sensor stops
+            self._pause_id = GLib.timeout_add(1500, self.pause)
+
+    def pause(self):
+        self._pause_id = 0
+        if self.win.is_active() and not self.locked and not self.win.get_property("suspended"):
+            return False
+        print("merlin-camera: paused (locked %s, active %s)" % (self.locked, self.win.is_active()),
+              file=sys.stderr, flush=True)
+        self.stop_record()
+        self.worker.request(want=None, shot=False)
+        self.shutter.set_sensitive(True)
+        if self.torch_on:
+            self.torch_btn.set_active(False)
+        self.info("Paused")
+        return False
+
+    def on_close(self, *_):
+        self.stop_record()
+        if self.torch_on:
+            self.set_torch(False)
+        self.worker.request(want=None, quit=True)
+        self.worker.join(5)
+        return False
+
+    # frames: capture thread -> GL (only buffer indices move, never pixels)
+    def offer(self, sess, idx):
+        with self._glock:
+            old = self._pend
+            self._pend = (sess, idx)
+            queue_it = not self._queued
+            self._queued = True
+        if old:
+            old[0].stream.requeue(old[1])
+        if queue_it:
+            GLib.idle_add(self._render)
+
+    def _render(self):
+        with self._glock:
+            self._queued = False
+        self.preview.area.queue_render()
+        return False
+
+    def take(self, use):
+        """GL thread: hand the waiting buffer (if any) to use(sess, idx), which returns True if
+        it keeps the buffer (zero-copy) and False if it has copied it (back to the driver).
+        Holds the frame lock so that the capture thread cannot close the session meanwhile."""
+        with self._glock:
+            pend, self._pend = self._pend, None
+            if not pend:
+                return None
+            sess, idx = pend
+            if not sess.stream:
+                return None
+            held = False
+            try:
+                held = use(sess, idx)
+            finally:
+                if not held and sess.stream:
+                    sess.stream.requeue(idx)
+        self._fps_n += 1
+        now = time.monotonic()
+        if now - self._fps_t >= 1:
+            self.fps = self._fps_n / (now - self._fps_t)
+            self._fps_n, self._fps_t = 0, now
+        return sess, idx, held
+
+    def retire(self, sess):
+        """capture thread, before a session closes: drop its waiting buffer, and let the GL
+        side free its imports (they keep the buffers' memory alive)"""
+        with self._glock:
+            if self._pend and self._pend[0] is sess:
+                self._pend = None
+        done = threading.Event()
+
+        def f():
+            self.preview.forget(sess)
+            done.set()
+            return False
+        GLib.idle_add(f, priority=GLib.PRIORITY_HIGH)
+        if threading.current_thread() is not threading.main_thread() and not self.worker.quit:
+            done.wait(2)        # imports freed before the next stream allocates its buffers
+
+    # called from threads
+    def info(self, text):
+        def f():
+            self.status_lbl.remove_css_class("error")
+            self.status_lbl.set_text(text)
+            return False
+        GLib.idle_add(f)
+
+    def status(self, text, error=False):
+        def f():
+            self.status_lbl.set_text(text)
+            (self.status_lbl.add_css_class if error else self.status_lbl.remove_css_class)("error")
+            if error:
+                self.shutter.set_sensitive(True)
+            return False
+        if error:
+            print("merlin-camera: %s" % text, file=sys.stderr, flush=True)
+        GLib.idle_add(f)
+
+    def busy(self, on):
+        def f():
+            self.spinner.set_visible(on)
+            self.spinner.set_spinning(on)
+            if not on:
+                self.shutter.set_sensitive(True)
+            return False
+        GLib.idle_add(f)
+
+    def saved(self, path, thumb):
+        def f():
+            self.set_thumb(path, thumb)
+            self.toast("Saved %s" % os.path.basename(path))
+            return False
+        GLib.idle_add(f)
+
+    def toast(self, text):
+        self.toasts.add_toast(Adw.Toast(title=text, timeout=2))
+
+
+if __name__ == "__main__":
+    sys.exit(CameraApp().run(sys.argv))

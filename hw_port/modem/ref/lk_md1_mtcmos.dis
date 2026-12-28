@@ -1,0 +1,115 @@
+# stock lk.img (mainline_prep_20261211), Thumb-2, addresses = file offsets. spm_mtcmos_ctrl_md1: entry 0x15fec, power-down branch 0x16002-0x160c2, power-on branch from 0x160c4
+   15ff0:	movs	r2, #1
+   15ff2:	movt	r3, #4096	@ 0x1000
+   15ff6:	movt	r2, #2838	@ 0xb16
+   15ffa:	push	{r4, r5, r6, r7, lr}
+   15ffc:	str	r2, [r3, #0]
+   15ffe:	cmp	r0, #0
+   16000:	bne.n	0x160c4
+   16002:	movw	r2, #4648	@ 0x1228
+   16006:	mov.w	r3, #4768	@ 0x12a0
+   1600a:	movt	r2, #4096	@ 0x1000
+   1600e:	movt	r3, #4096	@ 0x1000
+   16012:	movs	r1, #128	@ 0x80
+   16014:	str	r1, [r3, #0]
+   16016:	ldr	r3, [r2, #0]
+   16018:	lsls	r7, r3, #24
+   1601a:	bpl.n	0x16016
+   1601c:	movw	r2, #4648	@ 0x1228
+   16020:	mov.w	r3, #4768	@ 0x12a0
+   16024:	movt	r2, #4096	@ 0x1000
+   16028:	movt	r3, #4096	@ 0x1000
+   1602c:	movs	r1, #24
+   1602e:	str	r1, [r3, #0]
+   16030:	ldr	r3, [r2, #0]
+   16032:	and.w	r3, r3, #24
+   16036:	cmp	r3, #24
+   16038:	bne.n	0x16030
+   1603a:	movw	r2, #4696	@ 0x1258
+   1603e:	movw	r3, #4776	@ 0x12a8
+   16042:	movt	r2, #4096	@ 0x1000
+   16046:	movt	r3, #4096	@ 0x1000
+   1604a:	movs	r1, #64	@ 0x40
+   1604c:	str	r1, [r3, #0]
+   1604e:	ldr	r3, [r2, #0]
+   16050:	lsls	r6, r3, #25
+   16052:	bpl.n	0x1604e
+   16054:	movw	r4, #25496	@ 0x6398
+   16058:	movw	r3, #25376	@ 0x6320
+   1605c:	movt	r4, #4096	@ 0x1000
+   16060:	movt	r3, #4096	@ 0x1000
+   16064:	ldr	r5, [r4, #0]
+   16066:	movw	r0, #25492	@ 0x6394
+   1606a:	movt	r0, #4096	@ 0x1000
+   1606e:	mov.w	r2, #24960	@ 0x6180
+   16072:	movw	r1, #24964	@ 0x6184
+   16076:	movt	r2, #4096	@ 0x1000
+   1607a:	orr.w	r5, r5, #1
+   1607e:	movt	r1, #4096	@ 0x1000
+   16082:	str	r5, [r4, #0]
+   16084:	ldr	r4, [r3, #0]
+   16086:	orr.w	r4, r4, #16
+   1608a:	str	r4, [r3, #0]
+   1608c:	ldr	r4, [r3, #0]
+   1608e:	orr.w	r4, r4, #2
+   16092:	str	r4, [r3, #0]
+   16094:	ldr	r4, [r0, #0]
+   16096:	bic.w	r4, r4, #1
+   1609a:	str	r4, [r0, #0]
+   1609c:	ldr	r0, [r3, #0]
+   1609e:	orr.w	r0, r0, #256	@ 0x100
+   160a2:	str	r0, [r3, #0]
+   160a4:	ldr	r0, [r3, #0]
+   160a6:	bic.w	r0, r0, #4
+   160aa:	str	r0, [r3, #0]
+   160ac:	ldr	r0, [r3, #0]
+   160ae:	bic.w	r0, r0, #8
+   160b2:	str	r0, [r3, #0]
+   160b4:	ldr	r3, [r2, #0]
+   160b6:	lsls	r5, r3, #31
+   160b8:	bmi.n	0x160b4
+   160ba:	ldr	r3, [r1, #0]
+   160bc:	lsls	r4, r3, #31
+   160be:	bmi.n	0x160b4
+   160c0:	movs	r0, #0
+   160c2:	pop	{r4, r5, r6, r7, pc}
+   160c4:	movw	r3, #25376	@ 0x6320
+   160c8:	mov.w	r2, #24960	@ 0x6180
+   160cc:	movt	r3, #4096	@ 0x1000
+   160d0:	movw	r1, #24964	@ 0x6184
+   160d4:	ldr	r0, [r3, #0]
+   160d6:	movt	r2, #4096	@ 0x1000
+   160da:	movt	r1, #4096	@ 0x1000
+   160de:	bic.w	r0, r0, #1
+   160e2:	str	r0, [r3, #0]
+   160e4:	ldr	r0, [r3, #0]
+   160e6:	orr.w	r0, r0, #4
+   160ea:	str	r0, [r3, #0]
+   160ec:	ldr	r0, [r3, #0]
+   160ee:	orr.w	r0, r0, #8
+   160f2:	str	r0, [r3, #0]
+   160f4:	ldr	r3, [r2, #0]
+   160f6:	lsls	r0, r3, #31
+   160f8:	bpl.n	0x160f4
+   160fa:	ldr	r3, [r1, #0]
+   160fc:	lsls	r3, r3, #31
+   160fe:	bpl.n	0x160f4
+   16100:	movw	r3, #25376	@ 0x6320
+   16104:	movw	r0, #25492	@ 0x6394
+   16108:	movt	r3, #4096	@ 0x1000
+   1610c:	movt	r0, #4096	@ 0x1000
+   16110:	ldr	r5, [r3, #0]
+   16112:	movw	r1, #25496	@ 0x6398
+   16116:	movt	r1, #4096	@ 0x1000
+   1611a:	movw	r2, #4772	@ 0x12a4
+   1611e:	movw	r4, #4780	@ 0x12ac
+   16122:	movt	r2, #4096	@ 0x1000
+   16126:	bic.w	r5, r5, #256	@ 0x100
+   1612a:	movs	r7, #24
+   1612c:	str	r5, [r3, #0]
+   1612e:	movt	r4, #4096	@ 0x1000
+   16132:	ldr.w	lr, [r0]
+   16136:	movs	r6, #64	@ 0x40
+   16138:	movs	r5, #128	@ 0x80
+   1613a:	orr.w	lr, lr, #1
+   1613e:	str.w	lr, [r0]

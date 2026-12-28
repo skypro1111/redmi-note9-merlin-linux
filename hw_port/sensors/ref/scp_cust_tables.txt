@@ -1,0 +1,42 @@
+part tinysys-loader-CM4_A     at 0x000200, 0x438 bytes
+part cert1                    at 0x000840, 0x6ad bytes
+part cert2                    at 0x0010f0, 0x3bd bytes
+part tinysys-scp-CM4_A        at 0x0016b0, 0x9f4bd bytes
+part cert1                    at 0x0a0d70, 0x6ad bytes
+part cert2                    at 0x0a1620, 0x3bd bytes
+part tinysys-scp-CM4_A_dram   at 0x0a1be0, 0x7524 bytes
+part cert1                    at 0x0a9310, 0x6ad bytes
+part cert2                    at 0x0a9bc0, 0x3bd bytes
+firmware: image offset 0x16b0, initial SP 0x44a10, reset vector 0x2053d, run base 0x800
+
+accel/gyro table, struct { name; bus; direction; addr[2]; eint } (the driver prints 'acc spi_num: %d,eint %d' from bus and eint):
+  bmi160    firmware offset 0x316f0: SPI bus 1, direction 2, eint (GPIO) 2
+  icm4x6xx  firmware offset 0x31704: SPI bus 1, direction 3, eint (GPIO) 2
+  bmi2xy    firmware offset 0x31718: SPI bus 1, direction 2, eint (GPIO) 2
+  lsm6dsm   no table entry
+
+magnetometer table, struct { name; i2c_num; direction; addr[2] }:
+  akm09918  firmware offset 0x3172c: I2C bus 0, direction 2, address 0x0c
+
+light/proximity table, struct { name; i2c_num; polling_ps; polling_als; addr[2]; als_level[15]; als_value[16]; ps thresholds...; eint }:
+  stk3x3x   firmware offset 0x3164c: I2C bus 0, address 0x47, eint (GPIO) 10
+  als_level (raw counts): 0 328 861 1377 3125 7721 7767 12621 23062 28430 33274 47116 57694 57694 65535
+  als_value (lux)       : 0 200 320 502 1004 2005 3058 5005 8008 10010 12000 16000 20000 20000 20000 20000
+  after the table       : 90 40 0 0 10   (proximity thresholds 90 / 40, two zero words, eint)
+
+SAR table, struct { name; i2c_num; ?; ?; addr } (the driver reads i2c_num at +4 and the address at +0x10, ref/sar_fw_excerpt.txt):
+  sx932x    firmware offset 0x3173c: I2C bus 0, address 0x28 (the two words between: 0, 1)
+
+direction table at run address 0x31b14 (used by the routine at 0x1ffa0), out[map[i]] = sign[i] * raw[i]:
+  direction 0: sign [1, 1, 1]    map [0, 1, 2]  -> mount matrix rows [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+  direction 1: sign [-1, 1, 1]   map [1, 0, 2]  -> mount matrix rows [[0, 1, 0], [-1, 0, 0], [0, 0, 1]]
+  direction 2: sign [-1, -1, 1]  map [0, 1, 2]  -> mount matrix rows [[-1, 0, 0], [0, -1, 0], [0, 0, 1]]
+  direction 3: sign [1, -1, 1]   map [1, 0, 2]  -> mount matrix rows [[0, -1, 0], [1, 0, 0], [0, 0, 1]]
+  direction 4: sign [-1, 1, -1]  map [0, 1, 2]  -> mount matrix rows [[-1, 0, 0], [0, 1, 0], [0, 0, -1]]
+  direction 5: sign [1, 1, -1]   map [1, 0, 2]  -> mount matrix rows [[0, 1, 0], [1, 0, 0], [0, 0, -1]]
+  direction 6: sign [1, -1, -1]  map [0, 1, 2]  -> mount matrix rows [[1, 0, 0], [0, -1, 0], [0, 0, -1]]
+  direction 7: sign [-1, -1, -1] map [1, 0, 2]  -> mount matrix rows [[0, -1, 0], [-1, 0, 0], [0, 0, -1]]
+
+driver names present: bmi160, bmi2xy, icm4x6xx, lsm6dsm, akm09918, stk3x3x, bmp280, sx932x
+ICM WHO_AM_I switch (firmware offset 0x93138: value - 0x38, table of 16 branch offsets): 133f3f3f3f3f3f3f3f081e3f343f3f29
+  0x38 -> 'ICM40607 detected', 0x41 -> ICM42602, 0x42 -> ICM42605, 0x44 -> ICM42686, 0x47 -> ICM42688, other 0x4x -> 'UN_IDENDITY'

@@ -1,0 +1,19 @@
+--- a/drivers/video/backlight/ktd3137.c	2026-12-12 00:26:37
++++ b/drivers/video/backlight/ktd3137.c	2026-12-12 00:26:38
+@@ -54,10 +54,14 @@
+ #define KTD3137_PWM_CH2_EN		BIT(1)
+ #define KTD3137_PWM_FILTER_6LSB		(BIT(3) | BIT(4))
+ #define KTD3137_PWM_DISABLE		BIT(7)
++/*
++ * TEST: bit 7 clear, as the vendor driver leaves it on merlin
++ * (ktd3136_bl.c:305 and :325, mask 0x9b value 0x1b). Use only if the test
++ * "i2cset -f -y 0 0x36 0x06 0x1b" lit the backlight.
++ */
+ #define KTD3137_PWM_DEFAULT		(KTD3137_PWM_CH1_EN | \
+ 					 KTD3137_PWM_CH2_EN | \
+-					 KTD3137_PWM_FILTER_6LSB | \
+-					 KTD3137_PWM_DISABLE)
++					 KTD3137_PWM_FILTER_6LSB)
+ 
+ /* KTD3137_REG_RAMP_ON */
+ #define KTD3137_RAMP_ON_MASK		GENMASK(7, 4)

@@ -1,0 +1,10 @@
+[Unit]
+Description=Screen sleep for the text console (off when Phosh is used): backlight off when idle, on by touch or power key
+
+[Service]
+ExecStart=/usr/local/sbin/screen-idle
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

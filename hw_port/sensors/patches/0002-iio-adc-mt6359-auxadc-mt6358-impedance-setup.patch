@@ -1,0 +1,45 @@
+From: sensors agent (hw_port/sensors)
+Subject: [PATCH] iio: adc: mt6359-auxadc: set up the MT6357/MT6358 impedance conversion
+
+The impedance channel (batt_v) waits for AUXADC_IMP0 bit 8 and times out on a Redmi Note 9 booted
+through U-Boot. The vendor kernel programs sample count, mode and repeat period once at boot
+(pmic_throttling_dlpt.c: IMPEDANCE_CNT = 1, IMPEDANCE_MODE = 1, IMP_AUTORPT_PRD = 6) and so does
+the vendor boot loader. With another boot loader nobody does: the phone has 3, 0, 3 there.
+Set the three fields as the vendor does before each conversion. Which of them matters is not
+known, and the patch is NOT TESTED on hardware: see hw_port/sensors/NOTES.md 4.
+
+Base: 00a2742cad390c37104222b62772406544b519fe
+---
+--- a/drivers/iio/adc/mt6359-auxadc.c	2026-12-12 00:41:23.447572012 +0000
++++ b/drivers/iio/adc/mt6359-auxadc.c	2026-12-12 00:41:23.453572012 +0000
+@@ -40,6 +40,9 @@
+ 
+ #define MT6358_DCM_CK_SW_EN		GENMASK(1, 0)
+ #define MT6358_IMP0_CLEAR		(BIT(14) | BIT(7))
++#define MT6358_IMP0_CNT_MASK		GENMASK(5, 0)
++#define MT6358_IMP0_MODE		BIT(15)
++#define MT6358_IMP1_AUTORPT_PRD_MASK	GENMASK(9, 0)
+ #define MT6358_IMP0_IRQ_RDY		BIT(8)
+ #define MT6358_IMP1_AUTOREPEAT_EN	BIT(15)
+ 
+@@ -468,6 +471,20 @@
+ 	u32 val;
+ 	int ret;
+ 
++	/*
++	 * Sample count, mode and repeat period of the impedance conversion.
++	 * The vendor kernel writes these once at boot (and its boot loader
++	 * before it). With another boot loader they are 3, 0, 3 and the
++	 * ready flag does not rise in time; which of the three matters is
++	 * not known.
++	 */
++	regmap_update_bits(regmap, cinfo->regs[PMIC_AUXADC_IMP0],
++			   MT6358_IMP0_CNT_MASK | MT6358_IMP0_MODE,
++			   FIELD_PREP(MT6358_IMP0_CNT_MASK, 1) | MT6358_IMP0_MODE);
++	regmap_update_bits(regmap, cinfo->regs[PMIC_AUXADC_IMP1],
++			   MT6358_IMP1_AUTORPT_PRD_MASK,
++			   FIELD_PREP(MT6358_IMP1_AUTORPT_PRD_MASK, 6));
++
+ 	regmap_set_bits(regmap, cinfo->regs[PMIC_AUXADC_DCM_CON], MT6358_DCM_CK_SW_EN);
+ 	regmap_set_bits(regmap, cinfo->regs[PMIC_AUXADC_IMP1], MT6358_IMP1_AUTOREPEAT_EN);
+ 

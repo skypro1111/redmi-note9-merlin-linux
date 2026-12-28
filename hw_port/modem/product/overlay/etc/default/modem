@@ -1,0 +1,18 @@
+# Settings for modem.service (modem-up -> stageb.sh start). These are the values of the runs
+# that reached mobile data (runs 18 and 19, 2026-12-12); change one only after a test start.
+#   RAILS=all      RF LDOs under modem control + stock RF pin modes (needs the RF consent file,
+#                  which modem-up creates: enabling modem.timer is the standing consent)
+#   PCCIF=arm      TF-A tee1-mdmpu-mdaes-pccif2 answers the modem's AMMS requests
+#   FSD_MODE=serve mdfsd serves the modem's NV files from the copy in /var/lib/modem/nv-copy
+#                  (nvcopy.sh made it; the real partitions are set read-only before the start)
+RAILS=all
+PCCIF=arm
+PCCIF_POLL_MS=2
+FSD_MODE=serve
+RPCD_MODE=serve
+AT_TTY=0
+WAIT_S=60
+# diagnostics that ran in runs 18/19; candidates for 0/off once a start without them is tested
+SPM=sample
+SIMWATCH=1
+CCCI_DEBUG=3

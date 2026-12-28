@@ -1,0 +1,21 @@
+radio_port/Kbuild: build the GPS and FM function ops into wmt_drv
+
+Apply from the project root:  patch -p1 < hw_port/gps_fm/patches/radio_port-Kbuild-gps-fm-func-ops.patch
+then radio_port/modules_build.sh srv as usual. Only wmt_drv.ko changes (see hw_port/gps_fm/NOTES.md,
+section 10); the other five modules come out the same and need not be reinstalled.
+
+--- a/radio_port/Kbuild	2026-12-12 01:26:46
++++ b/radio_port/Kbuild	2026-12-12 01:26:47
+@@ -50,6 +50,12 @@
+ subdir-ccflags-y += -DCONFIG_MTK_COMBO -DCONFIG_MTK_COMBO_CHIP_CONSYS_6768
+ subdir-ccflags-y += -DCONFIG_MTK_BTIF -DCONFIG_MTK_COMBO_WIFI
+ subdir-ccflags-y += -DCONFIG_MTK_CONNSYS_DEDICATED_LOG_PATH
++# GPS and FM function on/off inside wmt_drv: common_main/core/include/wmt_func.h builds the
++# entries of the function table (wmt_core.c gpWmtFuncOps) only with
++# IS_ENABLED(CONFIG_MTK_COMBO_GPS) / IS_ENABLED(CONFIG_MTK_FMRADIO); merlin_defconfig has both =y.
++# Without them: "WMT-CORE: ops for type(2) not found" when /dev/stpgps or /dev/fm is opened.
++# IS_ENABLED() needs the value 1. Nothing outside wmt_drv tests these two symbols.
++subdir-ccflags-y += -DCONFIG_MTK_COMBO_GPS=1 -DCONFIG_MTK_FMRADIO=1
+ subdir-ccflags-y += -DBTIF_DBG_SUPPORT=0
+ subdir-ccflags-y += -Wno-error
+ 

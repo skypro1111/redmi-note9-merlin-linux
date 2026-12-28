@@ -1,0 +1,3 @@
+# Light sensor STK3337: the power-up integration time 0.74 ms makes iio-sensor-proxy poll in a busy loop
+# (it polls at the integration time). 23.7 ms instead; raw counts and lux grow 32x accordingly.
+ACTION=="add|change", SUBSYSTEM=="iio", ATTR{name}=="stk3337", ATTR{in_illuminance_integration_time}="0.023680"

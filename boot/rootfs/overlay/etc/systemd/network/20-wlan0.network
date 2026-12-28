@@ -1,0 +1,8 @@
+# Only wlan0 is configured; the vendor driver also creates wlan1, ap0 and p2p0, which stay unmanaged.
+[Match]
+Name=wlan0
+[Network]
+DHCP=yes
+IPv6AcceptRA=yes
+[DHCPv4]
+RouteMetric=100

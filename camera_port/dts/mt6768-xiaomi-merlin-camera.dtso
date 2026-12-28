@@ -1,0 +1,462 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+/*
+ * Xiaomi Redmi Note 9 (merlin): camera overlay for the mt6768-mainline tree.
+ *
+ * NOT TESTED ON HARDWARE. Compiles with dtc and applies with fdtoverlay on
+ * mt6768-xiaomi-merlin.dtb. See ../NOTES.md for where each value comes from
+ * and which ones are inferred. Lane order, clock lane, seninf input per CSI
+ * port and the MUX3 -> CAMSV@1a051000 path were confirmed by register dumps of
+ * the stock system (../stock_dumps/, front and rear main cameras streaming).
+ *
+ * Enabled here (first targets):
+ *   front  OV13B10, i2c4 0x36, 4 lanes, CSI2 (4D1C)  -> seninf port 2
+ *   depth  "OV2180" = OV2680 compatible, i2c4 0x10, 1 lane, CSI0A (2D1C)
+ *                                                    -> seninf port 0
+ * Not described (no mainline sensor driver): rear main S5KGM1 (i2c2 0x10,
+ * CSI1), ultrawide S5K4H7 (i2c2 0x2d, CSI2 through the MIPI switch), macro
+ * GC02M1 (i2c4 0x37, CSI0B).
+ *
+ * Needs the out-of-tree drivers of ../drivers (compatibles
+ * mediatek,mt6768-csi-rx, mediatek,mt6768-seninf, mediatek,mt6768-camsv) and
+ * the ov13b10 patch of ../patches.
+ */
+
+/dts-v1/;
+/plugin/;
+
+#include <dt-bindings/clock/mediatek,mt6768-apmixedsys.h>
+#include <dt-bindings/clock/mediatek,mt6768-camsys.h>
+#include <dt-bindings/clock/mediatek,mt6768-mipi0a.h>
+#include <dt-bindings/clock/mediatek,mt6768-mipi0b.h>
+#include <dt-bindings/clock/mediatek,mt6768-mipi1a.h>
+#include <dt-bindings/clock/mediatek,mt6768-mipi1b.h>
+#include <dt-bindings/clock/mediatek,mt6768-mipi2a.h>
+#include <dt-bindings/clock/mediatek,mt6768-mipi2b.h>
+#include <dt-bindings/clock/mediatek,mt6768-topckgen.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/memory/mediatek,mt6768-memory-port.h>
+#include <dt-bindings/pinctrl/mediatek,mt6768-pinfunc.h>
+#include <dt-bindings/power/mediatek,mt6768-power-controller.h>
+
+/* #phy-cells argument of mediatek,mt6768-csi-rx */
+#define MT6768_CSI_RX_4D1C	0
+#define MT6768_CSI_RX_2D1C_A	1
+#define MT6768_CSI_RX_2D1C_B	2
+
+&{/} {
+	/*
+	 * GPIO178 switches the analog rail of the main and front sensors
+	 * (stock: cam0_pnd_vcama_on, cam1_vcama_on). Voltage not known.
+	 */
+	reg_cam_avdd: regulator-cam-avdd {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_avdd";
+		gpio = <&pio 178 GPIO_ACTIVE_HIGH>;
+		pinctrl-0 = <&cam_avdd_en_pins>;
+		pinctrl-names = "default";
+		enable-active-high;
+		startup-delay-us = <5000>;
+		vin-supply = <&reg_vsys>;
+	};
+
+	/*
+	 * One PHY provider per CSI port. The two halves of a port are the
+	 * existing syscon clock-gate nodes.
+	 * Clocks: the two CSR_CSI_EN gates plus the 26 MHz reference gates of
+	 * apmixedsys (which of C0/C1 feeds which port is not known: both).
+	 * Ports 1 and 2 also take the CSR_CSI_EN gate of CSI0A: with that gate
+	 * off the CSI2 port receives nothing (seen 2026-12-11: after the first
+	 * use of port 0 switched its gates off, the front camera on port 2
+	 * was dead until bit 1 of CSI0A ANA80 was set again). Verified for
+	 * port 2, assumed for port 1. The stock system keeps all six gates on.
+	 *
+	 * mediatek,hsrt-codes: ANA08/ANA0C of the A half, then of the B half,
+	 * as read back from the stock system on THIS phone (the vendor HAL
+	 * derives them from efuse, so they are specific to the unit; reset
+	 * value is 0x10 per pin). Remove the property to keep reset values.
+	 */
+	csi_rx0: phy-csi-rx0 {
+		compatible = "mediatek,mt6768-csi-rx";
+		mediatek,csi-a = <&mipi_rx_csi0a>;
+		mediatek,csi-b = <&mipi_rx_csi0b>;
+		mediatek,cdphy;
+		mediatek,hsrt-codes = <0x0d0d0c0c 0x00000d0d
+				       0x0d0d0d0d 0x00000d0d>;
+		clocks = <&mipi_rx_csi0a CLK_MIPI0A_CSR_CSI_EN_0A>,
+			 <&mipi_rx_csi0b CLK_MIPI0B_CSR_CSI_EN_0B>,
+			 <&apmixedsys CLK_APMIXED_MIPIC0_26M>,
+			 <&apmixedsys CLK_APMIXED_MIPIC1_26M>;
+		#phy-cells = <1>;
+	};
+
+	csi_rx1: phy-csi-rx1 {
+		compatible = "mediatek,mt6768-csi-rx";
+		mediatek,csi-a = <&mipi_rx_csi1a>;
+		mediatek,csi-b = <&mipi_rx_csi1b>;
+		mediatek,hsrt-codes = <0x0d0d0c0c 0x00000d0d
+				       0x0d0d0d0d 0x00000000>;
+		clocks = <&mipi_rx_csi1a CLK_MIPI1A_CSR_CSI_EN_1A>,
+			 <&mipi_rx_csi1b CLK_MIPI1B_CSR_CSI_EN_1B>,
+			 <&mipi_rx_csi0a CLK_MIPI0A_CSR_CSI_EN_0A>,
+			 <&apmixedsys CLK_APMIXED_MIPIC0_26M>,
+			 <&apmixedsys CLK_APMIXED_MIPIC1_26M>;
+		#phy-cells = <1>;
+	};
+
+	csi_rx2: phy-csi-rx2 {
+		compatible = "mediatek,mt6768-csi-rx";
+		mediatek,csi-a = <&mipi_rx_csi2a>;
+		mediatek,csi-b = <&mipi_rx_csi2b>;
+		mediatek,hsrt-codes = <0x0d0d0c0c 0x00000d0d
+				       0x0d0d0d0d 0x00001414>;
+		clocks = <&mipi_rx_csi2a CLK_MIPI2A_CSR_CSI_EN_2A>,
+			 <&mipi_rx_csi2b CLK_MIPI2B_CSR_CSI_EN_2B>,
+			 <&mipi_rx_csi0a CLK_MIPI0A_CSR_CSI_EN_0A>,
+			 <&apmixedsys CLK_APMIXED_MIPIC0_26M>,
+			 <&apmixedsys CLK_APMIXED_MIPIC1_26M>;
+		#phy-cells = <1>;
+	};
+};
+
+&{/soc} {
+	/*
+	 * Sensor interface. The vendor HAL maps 0x8000 bytes here. The stock
+	 * device tree has no interrupt for it and the driver needs none.
+	 */
+	seninf: csi@1a040000 {
+		compatible = "mediatek,mt6768-seninf";
+		reg = <0 0x1a040000 0 0x8000>;
+		clocks = <&camsys CLK_CAM_SENINF>,
+			 <&topckgen CLK_TOP_SENINF_SEL>;
+		clock-names = "camsys", "top_mux";
+		power-domains = <&spm MT6768_POWER_DOMAIN_CAM>;
+
+		phys = <&csi_rx0 MT6768_CSI_RX_2D1C_A>,
+		       <&csi_rx1 MT6768_CSI_RX_4D1C>,
+		       <&csi_rx2 MT6768_CSI_RX_4D1C>,
+		       <&csi_rx0 MT6768_CSI_RX_2D1C_B>;
+		phy-names = "csi0", "csi1", "csi2", "csi0b";
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			/* CSI0A, SENINF1: depth sensor, 1 data lane */
+			port@0 {
+				reg = <0>;
+
+				seninf_in_depth: endpoint {
+					/*
+					 * Positions in the CSI0A half: clock on
+					 * L1, lane mux = identity (0xe4) in 2D1C
+					 * mode, both as programmed by the vendor
+					 * HAL: data lane 0 on CSI0A_L0.
+					 */
+					clock-lanes = <1>;
+					data-lanes = <0>;
+					remote-endpoint = <&depth_out>;
+				};
+			};
+
+			/* CSI1, SENINF3: rear main sensor (no driver yet) */
+			port@1 {
+				reg = <1>;
+			};
+
+			/* CSI2, SENINF5: front sensor through the MIPI switch */
+			port@2 {
+				reg = <2>;
+
+				seninf_in_front: endpoint {
+					/*
+					 * Positions 0..4 = CSI2A_L0, L1, L2,
+					 * CSI2B_L0, L1. Clock on CSI2A_L2 and
+					 * lane mux 0xc9 (D0 = A_L1, D1 = B_L0,
+					 * D2 = A_L0, D3 = B_L1), both as
+					 * programmed by the vendor HAL for
+					 * every 4D1C port.
+					 */
+					clock-lanes = <2>;
+					data-lanes = <1 3 0 4>;
+					remote-endpoint = <&front_out>;
+				};
+			};
+
+			/* CSI0B, SENINF2: macro sensor (no driver yet) */
+			port@3 {
+				reg = <3>;
+			};
+
+			/*
+			 * seninf MUX2..5 -> CAM2..5 -> CAMSV at 0x1a050000 ..
+			 * 0x1a053000. MUX3 -> CAMSV@1a051000 (port@5) is the
+			 * path seen working on the stock system, the others
+			 * follow by analogy. The driver's default routing is
+			 * port 0 -> 4, 1 -> 5, 2 -> 6, 3 -> 7.
+			 */
+			port@4 {
+				reg = <4>;
+
+				seninf_out_camsv1: endpoint {
+					remote-endpoint = <&camsv1_in>;
+				};
+			};
+
+			port@5 {
+				reg = <5>;
+
+				seninf_out_camsv2: endpoint {
+					remote-endpoint = <&camsv2_in>;
+				};
+			};
+
+			port@6 {
+				reg = <6>;
+
+				seninf_out_camsv3: endpoint {
+					remote-endpoint = <&camsv3_in>;
+				};
+			};
+
+			port@7 {
+				reg = <7>;
+
+				seninf_out_camsv4: endpoint {
+					remote-endpoint = <&camsv4_in>;
+				};
+			};
+		};
+	};
+
+	/*
+	 * CAMSV raw capture. Interrupt numbers from the stock device tree.
+	 * Inferred: the IOMMU ports (CAM_SOC0..2 are the only larb3 ports not
+	 * named after a P1 ISP DMA) and which camsys gate serves which
+	 * instance, hence all of them are listed on both.
+	 */
+	camsv1: camsv@1a050000 {
+		compatible = "mediatek,mt6768-camsv";
+		reg = <0 0x1a050000 0 0x1000>;
+		interrupts = <GIC_SPI 258 IRQ_TYPE_LEVEL_LOW>;
+		clocks = <&camsys CLK_CAM_CAM>,
+			 <&camsys CLK_CAMTG>,
+			 <&camsys CLK_CAMSV0>,
+			 <&camsys CLK_CAMSV1>,
+			 <&camsys CLK_CAMSV2>;
+		iommus = <&iommu M4U_PORT_CAM_SOC0>,
+			 <&iommu M4U_PORT_CAM_SOC1>,
+			 <&iommu M4U_PORT_CAM_SOC2>;
+		power-domains = <&spm MT6768_POWER_DOMAIN_CAM>;
+
+		port {
+			camsv1_in: endpoint {
+				remote-endpoint = <&seninf_out_camsv1>;
+			};
+		};
+	};
+
+	camsv2: camsv@1a051000 {
+		compatible = "mediatek,mt6768-camsv";
+		reg = <0 0x1a051000 0 0x1000>;
+		interrupts = <GIC_SPI 259 IRQ_TYPE_LEVEL_LOW>;
+		clocks = <&camsys CLK_CAM_CAM>,
+			 <&camsys CLK_CAMTG>,
+			 <&camsys CLK_CAMSV0>,
+			 <&camsys CLK_CAMSV1>,
+			 <&camsys CLK_CAMSV2>;
+		iommus = <&iommu M4U_PORT_CAM_SOC0>,
+			 <&iommu M4U_PORT_CAM_SOC1>,
+			 <&iommu M4U_PORT_CAM_SOC2>;
+		power-domains = <&spm MT6768_POWER_DOMAIN_CAM>;
+
+		port {
+			camsv2_in: endpoint {
+				remote-endpoint = <&seninf_out_camsv2>;
+			};
+		};
+	};
+
+	camsv3: camsv@1a052000 {
+		compatible = "mediatek,mt6768-camsv";
+		reg = <0 0x1a052000 0 0x1000>;
+		interrupts = <GIC_SPI 256 IRQ_TYPE_LEVEL_LOW>;
+		clocks = <&camsys CLK_CAM_CAM>,
+			 <&camsys CLK_CAMTG>,
+			 <&camsys CLK_CAMSV0>,
+			 <&camsys CLK_CAMSV1>,
+			 <&camsys CLK_CAMSV2>;
+		iommus = <&iommu M4U_PORT_CAM_SOC0>,
+			 <&iommu M4U_PORT_CAM_SOC1>,
+			 <&iommu M4U_PORT_CAM_SOC2>;
+		power-domains = <&spm MT6768_POWER_DOMAIN_CAM>;
+
+		port {
+			camsv3_in: endpoint {
+				remote-endpoint = <&seninf_out_camsv3>;
+			};
+		};
+	};
+
+	camsv4: camsv@1a053000 {
+		compatible = "mediatek,mt6768-camsv";
+		reg = <0 0x1a053000 0 0x1000>;
+		interrupts = <GIC_SPI 257 IRQ_TYPE_LEVEL_LOW>;
+		clocks = <&camsys CLK_CAM_CAM>,
+			 <&camsys CLK_CAMTG>,
+			 <&camsys CLK_CAMSV0>,
+			 <&camsys CLK_CAMSV1>,
+			 <&camsys CLK_CAMSV2>;
+		iommus = <&iommu M4U_PORT_CAM_SOC0>,
+			 <&iommu M4U_PORT_CAM_SOC1>,
+			 <&iommu M4U_PORT_CAM_SOC2>;
+		power-domains = <&spm MT6768_POWER_DOMAIN_CAM>;
+
+		port {
+			camsv4_in: endpoint {
+				remote-endpoint = <&seninf_out_camsv4>;
+			};
+		};
+	};
+};
+
+/* Front DVDD 1.2 V and depth AVDD 2.8 V (stock imgsensor power tables) */
+&mt6358_vcamd_reg {
+	regulator-min-microvolt = <1200000>;
+	regulator-max-microvolt = <1200000>;
+};
+
+&mt6358_vcama2_reg {
+	regulator-min-microvolt = <2800000>;
+	regulator-max-microvolt = <2800000>;
+};
+
+&i2c4 {
+	/*
+	 * i2c2, i2c3 and i2c4 of MT6768 are multi-channel controllers: the
+	 * register block at offset 0 is a shadow set, the application
+	 * processor's own channel sits at +0x100 (stock DT: ch_offset_default
+	 * = 0x100, the camera co-processor's at +0x200). With the base left at
+	 * 0x11011000 every transfer times out after 2 s; with the base on
+	 * channel 1 the mainline driver works unchanged (tested: front EEPROM
+	 * at 0x51 reads stable data, both sensors pass their chip ID check).
+	 * Known rough edge: the transfer that follows one to an absent
+	 * address times out once (the driver then re-initialises the bus).
+	 */
+	reg = <0 0x11011100 0 0x100>,
+	      <0 0x11000400 0 0x180>;
+	clock-frequency = <400000>;
+	pinctrl-0 = <&i2c4_pins>;
+	pinctrl-names = "default";
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	status = "okay";
+
+	/* Depth: sold as "OV2180", answers with the OV2680 chip ID */
+	camera@10 {
+		compatible = "ovti,ov2680";
+		reg = <0x10>;
+		clocks = <&topckgen CLK_TOP_CAMTG_SEL>;
+		clock-names = "xvclk";
+		assigned-clocks = <&topckgen CLK_TOP_CAMTG_SEL>;
+		assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_192M_D8>;
+		reset-gpios = <&pio 101 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam_depth_pins>;
+		pinctrl-names = "default";
+		DOVDD-supply = <&mt6358_vcamio_reg>;
+		AVDD-supply = <&mt6358_vcama2_reg>;
+		/* No DVDD rail on this board: the regulator core adds a dummy. */
+
+		port {
+			depth_out: endpoint {
+				data-lanes = <1>;
+				link-frequencies = /bits/ 64 <330000000>;
+				remote-endpoint = <&seninf_in_depth>;
+			};
+		};
+	};
+
+	/* Front */
+	camera@36 {
+		compatible = "ovti,ov13b10";
+		reg = <0x36>;
+		/* CMMCLK2 = CAMTG2 mux, 24 MHz (stock uses 26 MHz) */
+		clocks = <&topckgen CLK_TOP_CAMTG2_SEL>;
+		assigned-clocks = <&topckgen CLK_TOP_CAMTG2_SEL>;
+		assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_192M_D8>;
+		reset-gpios = <&pio 109 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam_front_pins>;
+		pinctrl-names = "default";
+		dovdd-supply = <&mt6358_vcamio_reg>;
+		avdd-supply = <&reg_cam_avdd>;
+		dvdd-supply = <&mt6358_vcamd_reg>;
+
+		port {
+			front_out: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <560000000>;
+				remote-endpoint = <&seninf_in_front>;
+			};
+		};
+	};
+};
+
+&pio {
+	/*
+	 * MIPI switch between the front and the ultrawide sensor on CSI2:
+	 * GPIO3 = enable (active low), GPIO4 = select (low = front).
+	 * Fixed to the front sensor until the ultrawide has a driver; a
+	 * "video-mux" with mux-gpios is the proper model once both exist.
+	 */
+	cam-mipi-switch-en-hog {
+		gpio-hog;
+		gpios = <3 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "cam-mipi-switch-en";
+	};
+
+	cam-mipi-switch-sel-hog {
+		gpio-hog;
+		gpios = <4 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "cam-mipi-switch-sel";
+	};
+
+	cam_avdd_en_pins: cam-avdd-en-pins {
+		pins-en {
+			pinmux = <PINMUX_GPIO178__FUNC_GPIO178>;
+			output-low;
+		};
+	};
+
+	cam_depth_pins: cam-depth-pins {
+		pins-mclk {
+			pinmux = <PINMUX_GPIO99__FUNC_CMMCLK0>;
+		};
+
+		pins-rst {
+			pinmux = <PINMUX_GPIO101__FUNC_GPIO101>;
+		};
+	};
+
+	cam_front_pins: cam-front-pins {
+		pins-mclk {
+			pinmux = <PINMUX_GPIO108__FUNC_CMMCLK2>;
+		};
+
+		pins-rst {
+			pinmux = <PINMUX_GPIO109__FUNC_GPIO109>;
+		};
+	};
+
+	i2c4_pins: i2c4-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO105__FUNC_SCL4>,
+				 <PINMUX_GPIO106__FUNC_SDA4>;
+			bias-pull-up;
+			input-enable;
+		};
+	};
+};

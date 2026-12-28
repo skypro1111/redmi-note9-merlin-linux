@@ -1,0 +1,10 @@
+[Unit]
+Description=Re-apply 4.10V float voltage cap on SMB1351 every 2 minutes
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=2min
+Unit=battery-care.service
+
+[Install]
+WantedBy=timers.target

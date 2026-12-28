@@ -1,0 +1,401 @@
+#!/bin/sh
+# Unattended test of USB host mode on the phone's USB-C port (Redmi Note 9, mainline kernel).
+#
+# The computer sits on the same port, so the link to it is gone while the test runs. The test
+# therefore runs as a detached systemd unit, writes everything to a directory on the phone and
+# ALWAYS ends with `usb-host off`: at the normal end, on any failure, on a signal, and from a
+# second, independent systemd timer in case the test itself hangs or is killed.
+#
+#   usb-host-test precheck          read-only checks to run first (nothing is switched)
+#   usb-host-test start [HOLD]      start the detached test; HOLD = seconds in host mode (60)
+#   usb-host-test run [HOLD] [DIR]  the test itself, in the foreground (over WiFi ssh)
+#   usb-host-test result            print the result file of the last test
+#
+# What the user does after `start` (also printed, and shown on the phone's screen):
+#   1. unplug the computer from the phone                         (within T_UNPLUG = 180 s)
+#   2. plug in a plain OTG adapter with the USB device in it      (within 90 s after that)
+#   3. wait until the test is over (HOLD s; the screen says so), unplug the adapter,
+#      plug the computer back in
+#
+# Steps the test walks through, each one logged with the method that worked:
+#   CC    the Type-C chip must report a device. Tried in this order: as booted (dual role);
+#         driver rebind if the chip sees the device and the kernel does not (lost interrupt);
+#         source-only port type.
+#   VBUS  the charger's boost must be on and VBUS must measure 4.4 to 5.6 V.
+#   ENUM  a USB device must enumerate; if it does not, one session restart is tried.
+#   HOLD  for HOLD seconds VBUS must stay in the window and the device must stay.
+#
+# Result: the RESULT: line of DIR/result.txt.
+#   RESULT: PASS ...            a device enumerated and stayed; its IDs and drivers are listed
+#   RESULT: FAIL-PRECHECK ...   a chip identity or sysfs check failed; nothing was switched
+#   RESULT: FAIL-UNPLUG ...     the computer was still attached after T_UNPLUG s; nothing switched
+#   RESULT: FAIL-SRC ...        a power source (computer, charger) was plugged in instead
+#   RESULT: FAIL-REFUSED ...    a safety check of `usb-host on` refused (voltage on the port)
+#   RESULT: FAIL-CC ...         no device seen on CC in any mode (no adapter, or CC detection)
+#   RESULT: FAIL-VBUS ...       device seen, but no good 5 V on VBUS (boost) or role not host
+#   RESULT: FAIL-ENUM ...       5 V is there, nothing enumerated (controller, PHY, or no device)
+#   RESULT: FAIL-DROP ...       the device or VBUS went away during HOLD
+#   RESULT: FAIL-IO ...         a flash drive enumerated but could not be read
+#   RESULT: FAIL-KILLED / FAIL-FAILSAFE / FAIL-INTERNAL   the test was stopped from outside
+# Take the verdict with: grep '^RESULT:' result.txt
+# The line before it is "RESTORE: ok" or "RESTORE: FAILED": whether the boost is off again.
+# The line after it says whether the computer's link came back within T_BACK s:
+#   GADGET: back ...  /  GADGET: attached, not configured ...  /  GADGET: not seen ...
+# Files: result.txt (the log and the verdict), kmsg.log (kernel log of the whole run),
+# kmsg-usb.txt (its USB lines).
+
+S=${SYSROOT:-}
+SELF=$(readlink -f "$0")
+UH=${USBHOST:-$(dirname "$SELF")/usb-host}
+REGTOOL=${USBHOST_REG:-usbhost-reg}
+LOGROOT=${USBHOST_LOG:-/var/log/usb-host-test}
+T_UNPLUG=${T_UNPLUG:-180}	# s to unplug the computer
+T_PASSIVE=${T_PASSIVE:-60}	# s to plug the adapter in, port as booted
+T_SOURCE=${T_SOURCE:-30}	# s more with the port in source-only mode
+T_ENUM=${T_ENUM:-15}		# s for a device to enumerate (twice: before and after the restart)
+T_BACK=${T_BACK:-180}		# s after the test to see the computer come back (logged, no verdict)
+export SYSROOT USBHOST_REG USBHOST_FAST
+
+nap() { if [ -n "$USBHOST_FAST" ]; then sleep 0.15; else sleep "$1"; fi; }	# FAST: offline test only
+now() { TZ=Europe/Kyiv date '+%H:%M:%S'; }
+have_reg() { command -v "$REGTOOL" >/dev/null 2>&1; }
+R=/dev/null
+log() { echo "$(now) $*" >> "$R"; echo "$(now) $*"; }
+# best effort: the phone's screen shows the kernel console
+screen() { [ -z "$S" ] && [ -w /dev/tty1 ] && printf '\n\n   %s\n\n' "$*" > /dev/tty1 2>/dev/null; return 0; }
+block() { sed 's/^/    /' >> "$R"; }	# indented block into the result file
+
+# ---------------------------------------------------------------- precheck (read-only)
+FAILS=0
+ok() { echo "ok    $*"; }
+bad() { echo "FAIL  $*"; FAILS=$((FAILS + 1)); }
+info() { echo "info  $*"; }
+
+do_precheck() {
+	info "kernel $(uname -r), $(TZ=Europe/Kyiv date '+%Y-%m-%d %H:%M:%S') Kyiv time"
+	for c in 7-0055:smb1351-charger 7-0060:wusb3801; do
+		d=${c%%:*}; want=${c##*:}
+		drv=$(basename "$(readlink -f "$S/sys/bus/i2c/devices/$d/driver" 2>/dev/null)" 2>/dev/null)
+		if [ "$drv" = "$want" ]; then ok "$d bound to $drv"; else bad "$d: driver '$drv', expected $want"; fi
+	done
+	if have_reg; then
+		"$REGTOOL" id || FAILS=$((FAILS + 1))
+		"$REGTOOL" dump 2>&1 | sed 's/^/info  /'
+	else
+		info "$REGTOOL not installed: chip identity and registers not read"
+	fi
+	st=$("$UH" state); v=$("$UH" vbus)
+	pt=$(sed -n 's/.*\[\([a-z]*\)\].*/\1/p' "$S"/sys/class/typec/port*/port_type 2>/dev/null | head -1)
+	[ -n "$pt" ] && ok "Type-C port present, port_type $pt, attached: $st" || bad "no Type-C port in /sys/class/typec"
+	[ -z "$pt" ] || [ "$pt" = dual ] || info "port_type is $pt, not the boot default dual (left by usb-host off or on); the test sets dual itself, by hand: usb-host auto"
+	role=$(cat "$S"/sys/class/usb_role/*-role-switch/role 2>/dev/null)
+	case "$st:$role" in
+	source:device|none:none|device:host) ok "role switch '$role' fits what is attached ($st)";;
+	*) bad "role switch '$role' does not fit what is attached ($st)";;
+	esac
+	reg=
+	for p in "$S"/sys/class/regulator/regulator.*; do
+		[ "$(cat "$p/name" 2>/dev/null)" = smb1351-usb-otg-vbus ] && reg=$p
+	done
+	if [ -n "$reg" ]; then
+		rs=$(cat "$reg/state" 2>/dev/null)
+		ok "regulator smb1351-usb-otg-vbus present, state $rs"
+		[ "$st" != device ] && [ "$rs" = enabled ] && bad "the boost is enabled with no device attached"
+		# the wusb3801 driver finds its vbus supply in the connector child node; a dummy
+		# regulator here would mean VBUS is never switched on
+		if [ -e "$reg/7-0060-vbus" ]; then ok "wusb3801 is a consumer of that regulator"
+		else bad "no consumer link 7-0060-vbus in $reg: the Type-C driver has no real VBUS supply"; fi
+	else
+		bad "regulator smb1351-usb-otg-vbus not found"
+	fi
+	case $st in
+	source) if [ "$v" -ge 4400 ] && [ "$v" -le 5600 ]; then ok "VBUS reads $v mV with a source attached: the measurement works"
+		else bad "VBUS reads $v mV with a source attached (expected about 5000): the measurement or the divider is wrong"; fi;;
+	none) if [ "$v" -ge 0 ] && [ "$v" -lt 1000 ]; then ok "VBUS reads $v mV with nothing attached"
+		else bad "VBUS reads $v mV with nothing attached"; fi;;
+	*) info "VBUS reads $v mV, attached: $st";;
+	esac
+	hub=
+	for u in "$S"/sys/bus/usb/devices/usb*; do
+		case "$(readlink -f "$u" 2>/dev/null)" in *musb-hdrc*) hub=$u;; esac
+	done
+	[ -n "$hub" ] && ok "host side of the controller registered: $(basename "$hub")" || bad "no root hub on musb-hdrc: the controller has no host side"
+	for d in usb/drivers/usb-storage usb/drivers/uas usb/drivers/cdc_acm usb/drivers/usbhid usb/drivers/hub \
+		usb-serial/drivers/ch341-uart usb-serial/drivers/cp210x usb-serial/drivers/ftdi_sio; do
+		[ -e "$S/sys/bus/$d" ] && ok "driver $d" || bad "driver $d missing in this kernel"
+	done
+	[ -e "$S/sys/bus/usb-serial/drivers/pl2303" ] && ok "driver pl2303 (module loaded)" || info "pl2303 not loaded (out/modules/pl2303.ko)"
+	if [ -z "$S" ]; then
+		grep -iE "wusb3801|7-0060|smb1351" /proc/interrupts | sed 's/^/info  irq: /'
+		grep -E "gpio-(20|41|91|166) " /sys/kernel/debug/gpio 2>/dev/null | sed 's/^/info  /'
+		grep -A2 "smb1351-usb-otg-vbus" /sys/kernel/debug/regulator/regulator_summary 2>/dev/null | sed 's/^/info  /'
+	fi
+	if [ $FAILS -eq 0 ]; then echo "PRECHECK: PASS"; return 0; fi
+	echo "PRECHECK: FAIL ($FAILS)"; return 1
+}
+
+# ---------------------------------------------------------------- the test
+KPID=
+DONE=
+finish() {
+	[ -n "$DONE" ] && return
+	DONE=1
+	trap - EXIT
+	trap '' INT TERM HUP
+	code=$1; shift
+	log "restoring: usb-host off"
+	out=$("$UH" off 2>&1); orc=$?	# no redirect to a file: a full disk must not stop this command
+	echo "$out" | block
+	log "state after the test:"
+	"$UH" status 2>&1 | block
+	[ -n "$KPID" ] && kill "$KPID" 2>/dev/null
+	if [ -s "$DIR/kmsg.log" ]; then
+		grep -iE "usb|musb|wusb|smb1351|typec|vbus|ttyACM|scsi|sd [0-9]" "$DIR/kmsg.log" | tail -n 200 > "$DIR/kmsg-usb.txt"
+	fi
+	if [ $orc -eq 0 ]; then echo "RESTORE: ok" >> "$R"; else echo "RESTORE: FAILED (usb-host off returned $orc: unplug everything from the port)" >> "$R"; fi
+	echo "RESULT: $code $*" >> "$R"
+	sync
+	echo "RESULT: $code $*"
+	# the failsafe timer stays armed if the restore could not be confirmed
+	[ $orc -eq 0 ] && [ -z "$S" ] && systemctl stop usb-host-failsafe.timer 2>/dev/null
+	screen "usb-host-test: $code. Unplug the adapter, plug the computer back in."
+	trap - INT TERM HUP
+	wait_gadget
+	[ "$code" = PASS ] && exit 0
+	exit 1
+}
+
+# After the restore: does the link to the computer come back? Logged only, the verdict stands.
+gadget_now() {
+	echo "attached: $("$UH" state), role $(cat "$S"/sys/class/usb_role/*-role-switch/role 2>/dev/null), gadget state $(cat "$S"/sys/class/udc/*/state 2>/dev/null | head -n 1), port_type $(port_type_now)"
+}
+wait_gadget() {
+	t=0
+	while [ $t -lt "$T_BACK" ]; do
+		if [ "$("$UH" state)" = source ] && [ "$(cat "$S"/sys/class/usb_role/*-role-switch/role 2>/dev/null)" = device ]; then
+			n=0
+			while [ $n -lt 10 ]; do
+				[ "$(cat "$S"/sys/class/udc/*/state 2>/dev/null | head -n 1)" = configured ] && {
+					echo "GADGET: back ($(gadget_now))" >> "$R"; sync; return; }
+				nap 1; n=$((n + 1))
+			done
+			echo "GADGET: attached, not configured ($(gadget_now)). If the computer shows no link: usb-host rebind, then replug" >> "$R"; sync; return
+		fi
+		nap 1; t=$((t + 1))
+	done
+	echo "GADGET: not seen within $T_BACK s after the test ($(gadget_now)). If the computer is plugged in: usb-host rebind over WiFi, else reboot" >> "$R"; sync
+}
+port_type_now() { sed -n 's/.*\[\([a-z]*\)\].*/\1/p' "$S"/sys/class/typec/port*/port_type 2>/dev/null | head -n 1; }
+
+chip_sees_device() {	# WUSB3801 status register, bits 4:2 = 1: a sink is attached (wusb3801.h:150)
+	have_reg || return 1
+	x=$("$REGTOOL" cc r 0x04 2>/dev/null) || return 1
+	[ $(( ($x >> 2) & 7 )) -eq 1 ]
+}
+
+do_run() {
+	HOLD=${1:-60}
+	DIR=${2:-$LOGROOT/$(date +%Y%m%d-%H%M%S)}
+	mkdir -p "$DIR" || exit 1
+	ln -sfn "$DIR" "$LOGROOT/latest" 2>/dev/null
+	R=$DIR/result.txt
+	trap 'finish FAIL-INTERNAL "the script ended unexpectedly"' EXIT
+	trap 'finish FAIL-KILLED "terminated by a signal"' INT TERM HUP
+	log "usb-host-test: kernel $(uname -r), hold $HOLD s, limits: unplug $T_UNPLUG s, attach $T_PASSIVE + $T_SOURCE s, enumerate 2 x $T_ENUM s (times are Kyiv time)"
+	if [ -z "$S" ]; then
+		dmesg --follow > "$DIR/kmsg.log" 2>&1 &
+		KPID=$!
+	fi
+
+	log "precheck:"
+	do_precheck > "$DIR/precheck.txt" 2>&1; prc=$?
+	block < "$DIR/precheck.txt"
+	[ $prc -eq 0 ] || finish FAIL-PRECHECK "see the FAIL lines above; nothing was switched"
+
+	# 1. the computer has to go
+	st=$("$UH" state)
+	if [ "$st" != device ]; then
+		log "waiting up to $T_UNPLUG s for the computer to be unplugged (attached: $st, VBUS $("$UH" vbus) mV)"
+		screen "usb-host-test: UNPLUG THE COMPUTER NOW, then plug in the OTG adapter with the device"
+		t=0; quiet=0
+		while :; do
+			st=$("$UH" state); v=$("$UH" vbus)
+			[ "$st" = device ] && break
+			if [ "$st" = none ] && [ "$v" -lt 1000 ]; then quiet=$((quiet + 1)); else quiet=0; fi
+			[ $quiet -ge 2 ] && break
+			[ $t -ge "$T_UNPLUG" ] && finish FAIL-UNPLUG "still attached after $T_UNPLUG s: $st, VBUS $v mV; nothing was switched"
+			nap 1; t=$((t + 1))
+		done
+		log "port is free (attached: $st, VBUS $v mV)"
+	fi
+	# `usb-host off` of an earlier run leaves the port sink-only, where an adapter is invisible
+	pt=$(port_type_now)
+	if [ "$st" != device ] && [ "$pt" != dual ]; then
+		log "port type is $pt, not the boot default: setting dual first"
+		"$UH" auto 2>&1 | block
+	fi
+
+	# 2. CC: a device must be reported
+	cc=
+	t=0; src=0; rebound=
+	log "waiting up to $T_PASSIVE s for the OTG adapter, port as booted ($(port_type_now))"
+	while [ $t -lt "$T_PASSIVE" ]; do
+		st=$("$UH" state)
+		[ "$st" = device ] && { cc=${rebound:-passive}; break; }
+		if [ "$st" = source ]; then
+			src=$((src + 1))
+			[ $src -ge 5 ] && finish FAIL-SRC "a power source is attached (VBUS $("$UH" vbus) mV), not a device"
+		else
+			src=0
+		fi
+		if [ "$st" = none ] && [ -z "$rebound" ] && chip_sees_device; then
+			nap 2
+			if [ "$("$UH" state)" = none ] && chip_sees_device; then
+				log "the chip reports a device (status $("$REGTOOL" cc r 0x04)) but the kernel does not: lost interrupt. Rebinding the driver"
+				"$UH" rebind 2>&1 | block
+				rebound=rebind
+			fi
+		fi
+		nap 1; t=$((t + 1))
+	done
+	if [ -z "$cc" ]; then
+		log "no device in $T_PASSIVE s as booted; trying the source-only port type for $T_SOURCE s"
+		"$UH" on --wait "$T_SOURCE" > "$DIR/on.txt" 2>&1; rc=$?
+		block < "$DIR/on.txt"
+		case $rc in
+		0) cc=source;;
+		2) finish FAIL-REFUSED "usb-host on refused: $(tail -n 1 "$DIR/on.txt")";;
+		3) finish FAIL-VBUS "device seen in source-only mode, then: $(grep 'check failed' "$DIR/on.txt")";;
+		*) have_reg && log "chip status register at the end: $("$REGTOOL" cc r 0x04 2>&1)"
+		   finish FAIL-CC "no device seen on CC, neither as booted nor source-only (adapter plugged in? is it a plain OTG adapter?)";;
+		esac
+	fi
+	log "CC: device detected, method: $cc"
+
+	# 3. VBUS and role
+	"$UH" verify > "$DIR/verify.txt" 2>&1; rc=$?
+	block < "$DIR/verify.txt"
+	if [ $rc -ne 0 ]; then
+		have_reg && "$REGTOOL" dump 2>&1 | block
+		finish FAIL-VBUS "$(tail -n 1 "$DIR/verify.txt")"
+	fi
+	log "VBUS: ok"
+
+	# 4. enumeration
+	enum=
+	t=0
+	while [ $t -lt "$T_ENUM" ]; do
+		"$UH" devices > "$DIR/devices.txt" 2>&1 && { enum=direct; break; }
+		nap 1; t=$((t + 1))
+	done
+	if [ -z "$enum" ]; then
+		log "nothing enumerated in $T_ENUM s; restarting the session once"
+		"$UH" restart-session 2>&1 | block
+		t=0
+		while [ $t -lt "$T_ENUM" ]; do
+			"$UH" devices > "$DIR/devices.txt" 2>&1 && { enum=session-restart; break; }
+			nap 1; t=$((t + 1))
+		done
+	fi
+	if [ -z "$enum" ]; then
+		"$UH" status 2>&1 | block
+		finish FAIL-ENUM "VBUS $("$UH" vbus) mV and role host, but no USB device enumerated (CC method $cc)"
+	fi
+	log "ENUM: method $enum"
+	block < "$DIR/devices.txt"
+	nap 2	# let the class drivers finish
+	"$UH" devices > "$DIR/devices.txt" 2>&1
+	first=$(grep -c '^DEVICE' "$DIR/devices.txt")
+
+	# 5. a flash drive: read 8 MiB, which exercises bulk transfers. Read-only.
+	io=
+	for dsk in $(sed -n 's/.* disk=\([a-z,]*\)$/\1/p' "$DIR/devices.txt" | tr ',' ' '); do
+		[ -n "$S" ] && { log "STORAGE $dsk: (offline test, not read)"; continue; }
+		t=0; while [ ! -b "/dev/$dsk" ] && [ $t -lt 10 ]; do nap 1; t=$((t + 1)); done
+		if out=$(dd if="/dev/$dsk" of=/dev/null bs=1M count=8 iflag=direct 2>&1); then
+			log "STORAGE $dsk: read 8 MiB ok ($(echo "$out" | tail -n 1))"
+		else
+			log "STORAGE $dsk: READ FAILED ($(echo "$out" | tail -n 1))"; io=$dsk
+		fi
+	done
+
+	# 6. hold
+	log "holding host mode for $HOLD s"
+	screen "usb-host-test: host mode is up, holding $HOLD s. Do not unplug."
+	t=0; lowv=0; vmin=99999; vmax=0
+	while [ $t -lt "$HOLD" ]; do
+		v=$("$UH" vbus)
+		if [ "$v" -ge 0 ]; then
+			[ "$v" -lt $vmin ] && vmin=$v
+			[ "$v" -gt $vmax ] && vmax=$v
+			if [ "$v" -lt 4400 ] || [ "$v" -gt 5600 ]; then lowv=$((lowv + 1)); else lowv=0; fi
+			[ $lowv -ge 2 ] && finish FAIL-DROP "VBUS left the 4.4-5.6 V window during hold: $v mV after $t s (overload, or unplugged)"
+		fi
+		[ "$("$UH" state)" = device ] || finish FAIL-DROP "the device was detached after $t s of hold (unplugged?)"
+		"$UH" devices > "$DIR/devices-now.txt" 2>&1 || finish FAIL-DROP "the USB device disappeared from the bus after $t s of hold"
+		nap 2; t=$((t + 2))
+	done
+	"$UH" devices > "$DIR/devices.txt" 2>&1
+	log "after hold: VBUS min $vmin max $vmax mV; devices:"
+	block < "$DIR/devices.txt"
+	"$UH" status 2>&1 | block
+	[ -n "$io" ] && finish FAIL-IO "flash drive $io enumerated but could not be read"
+	finish PASS "$(grep -c '^DEVICE' "$DIR/devices.txt") device(s), CC method $cc, enumeration $enum, VBUS $vmin-$vmax mV: $(sed -n 's/^DEVICE \([^ ]*\) \([^ ]*\) .* drivers=\([^ ]*\) .*/\1=\2(\3)/p' "$DIR/devices.txt" | tr '\n' ' ')"
+}
+
+do_start() {
+	HOLD=${1:-60}
+	command -v systemd-run >/dev/null 2>&1 || { echo "no systemd-run here: run '$SELF run $HOLD' over WiFi ssh instead (inside nohup or tmux)"; exit 2; }
+	DIR=$LOGROOT/$(date +%Y%m%d-%H%M%S)
+	mkdir -p "$DIR" || exit 1
+	ln -sfn "$DIR" "$LOGROOT/latest"
+	total=$((T_UNPLUG + T_PASSIVE + T_SOURCE + 2 * T_ENUM + HOLD + HOLD / 2 + 90))
+	systemctl stop usb-host-failsafe.timer usb-host-failsafe.service usb-host-test.service 2>/dev/null
+	systemctl reset-failed usb-host-failsafe.service usb-host-test.service 2>/dev/null
+	# the independent way back: fires even if the test unit is dead
+	systemd-run --quiet --collect --unit=usb-host-failsafe --on-active="$total" --timer-property=AccuracySec=1s \
+		--setenv=USBHOST_REG="$REGTOOL" --setenv=USBHOST="$UH" --setenv=USBHOST_LOG="$LOGROOT" \
+		"$SELF" failsafe "$DIR" || { echo "could not arm the failsafe timer: not starting"; exit 1; }
+	systemd-run --quiet --collect --unit=usb-host-test \
+		--setenv=T_UNPLUG="$T_UNPLUG" --setenv=T_PASSIVE="$T_PASSIVE" --setenv=T_SOURCE="$T_SOURCE" --setenv=T_ENUM="$T_ENUM" --setenv=T_BACK="$T_BACK" \
+		--setenv=USBHOST_REG="$REGTOOL" --setenv=USBHOST="$UH" --setenv=USBHOST_LOG="$LOGROOT" \
+		"$SELF" run "$HOLD" "$DIR" || { systemctl stop usb-host-failsafe.timer; echo "could not start the test unit"; exit 1; }
+	cat <<EOF
+usb-host-test started (unit usb-host-test.service), failsafe 'usb-host off' in $total s at the latest.
+Results: $DIR/result.txt   (same as $LOGROOT/latest/result.txt)
+Now:
+  1. within $T_UNPLUG s: unplug the computer from the phone
+  2. within $((T_PASSIVE + T_SOURCE)) s after that: plug in the plain OTG adapter with the USB device in it
+  3. leave it for $HOLD s more; then unplug the adapter and plug the computer back in
+  4. read the verdict:  usb-host-test result
+EOF
+}
+
+do_failsafe() {
+	DIR=$1
+	R=$DIR/result.txt
+	[ -d "$DIR" ] || R=/dev/null
+	# the test ended by itself and put everything back: nothing to do
+	grep -q '^RESULT:' "$R" 2>/dev/null && grep -q '^RESTORE: ok' "$R" 2>/dev/null && exit 0
+	log "FAILSAFE: the test did not finish or did not restore; stopping it and switching host mode off"
+	systemctl stop usb-host-test.service 2>/dev/null	# its TERM handler runs usb-host off as well
+	out=$("$UH" off 2>&1); orc=$?
+	echo "$out" | block
+	if grep -q '^RESULT:' "$R" 2>/dev/null; then
+		echo "FAILSAFE: second usb-host off returned $orc" >> "$R"
+	else
+		[ $orc -eq 0 ] && echo "RESTORE: ok" >> "$R" || echo "RESTORE: FAILED (usb-host off returned $orc: unplug everything from the port)" >> "$R"
+		echo "RESULT: FAIL-FAILSAFE the test hung or was killed; host mode switched off by the timer" >> "$R"
+	fi
+	sync
+	return $orc
+}
+
+case ${1:-} in
+precheck) do_precheck;;
+start) shift; do_start "$@";;
+run) shift; do_run "$@";;
+failsafe) do_failsafe "$2";;
+result) cat "$LOGROOT/latest/result.txt";;
+*) sed -n '2,/^$/s/^# \{0,1\}//p' "$0"; exit 2;;
+esac

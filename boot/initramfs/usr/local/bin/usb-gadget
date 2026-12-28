@@ -1,0 +1,24 @@
+#!/bin/sh
+# One USB device with a serial port (the console, ttyGS0) and a network card
+# (usb0). The kernel has the legacy Ethernet gadget built in and it takes the
+# controller at boot, so that is released first. If that does not work the
+# built-in gadget stays: usb0 is there either way, only the serial port is not.
+G=/sys/kernel/config/usb_gadget/g1
+for dev in /sys/bus/gadget/devices/*; do
+	[ -e "$dev/driver/unbind" ] && basename "$dev" > "$dev/driver/unbind"
+done
+mkdir -p $G || exit 1
+cd $G || exit 1
+echo 0x1d6b > idVendor
+echo 0x0104 > idProduct
+mkdir -p strings/0x409 configs/c.1/strings/0x409
+echo merlin > strings/0x409/serialnumber
+echo "mt6768-mainline" > strings/0x409/manufacturer
+echo "Redmi Note 9 ramdisk" > strings/0x409/product
+echo "serial + network" > configs/c.1/strings/0x409/configuration
+mkdir -p functions/acm.usb0 functions/ncm.usb0
+ln -s functions/acm.usb0 configs/c.1/ 2>/dev/null
+ln -s functions/ncm.usb0 configs/c.1/ 2>/dev/null
+UDC=$(ls /sys/class/udc | head -n 1)
+echo "controller: $UDC"
+echo "$UDC" > UDC && echo "gadget bound" || echo "could not bind the gadget, the built-in one stays"

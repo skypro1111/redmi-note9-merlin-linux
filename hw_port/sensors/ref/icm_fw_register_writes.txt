@@ -1,0 +1,99 @@
+# Every register write of the stock icm4x6xx driver (scp1.img). Made with ref/scpfw_tools/icm_writes.py.
+# Columns: run address (firmware offset of the call), register, value, wait after the write in microseconds.
+# 0x13880 = 80000, 0x7530 = 30000, 0xc350 = 50000, 0x186a0 = 100000, 0x30d40 = 200000.
+# Registers never written: 0x13 DRIVE_CONFIG, 0x4d INTF_CONFIG1, 0x54 TMST_CONFIG. PWR_MGMT0 (0x4e) is only
+# ever changed in bits 3:0 (orr #3 / #0xc / #0xf, and #0xfc / #0xf3 / #0xf0; at 0x45094 bits 1:0 are replaced by
+# the accel mode): bit 5, TEMP_DIS, is never set. The wait unit is taken to be microseconds (2 after plain writes).
+# Writes between reg=0x76 value=4 and reg=0x76 value=0 go to bank 4 (wake-on-motion thresholds), value=1 to bank 1.
+# ODR codes: table at firmware offset 0x94f00 = 0b 0a 09 08 07 for 12.5, 25, 50, 100, 200 Hz (index from the routine at 0x91e8a).
+# The chip type found at start (1 = ICM40607) is stored at state + 0x11f0 and never read again: one sequence for all chips.
+
+45052(f 91f68)  reg=0x52  value=0x11                               wait_us=?(mov      r2, r4)
+45094(f 91faa)  reg=0x4e  value=?(orrs     r1, r4)                 wait_us=0x3e8
+450b0(f 91fc6)  reg=0x4f  value=?(orr      r1, r1, #9)             wait_us=?(mov      r2, r4)
+450c8(f 91fde)  reg=0x50  value=?(orr      r1, r1, #9)             wait_us=?(mov      r2, r4)
+45230(f 92146)  reg=0x16  value=0                                  wait_us=2
+4523a(f 92150)  reg=0x60  value=?(mov      r1, r5)                 wait_us=2
+45244(f 9215a)  reg=0x61  value=?(mov      r1, sb)                 wait_us=2
+4525a(f 92170)  reg=0x16  value=0x40                               wait_us=2
+45276(f 9218c)  reg=0x60  value=?(mov      r1, r5)                 wait_us=2
+45280(f 92196)  reg=0x61  value=?(mov      r1, sb)                 wait_us=2
+4529a(f 921b0)  reg=0x16  value=?(mov      r1, r8)                 wait_us=2
+46842(f 93758)  reg=0x16  value=0                                  wait_us=2
+4687a(f 93790)  reg=0x16  value=0                                  wait_us=2
+469a4(f 938ba)  reg=0x4f  value=?(bic      r1, r1, #0xf)           wait_us=2
+469bc(f 938d2)  reg=0x50  value=?(bic      r1, r1, #0xf)           wait_us=2
+469fe(f 93914)  reg=0x4f  value=?(bic      r1, r1, #0xf)           wait_us=2
+46a16(f 9392c)  reg=0x50  value=?(bic      r1, r1, #0xf)           wait_us=2
+46b66(f 93a7c)  reg=0x4e  value=?(orr      r1, r1, #3)             wait_us=0x7530
+46b86(f 93a9c)  reg=0x4e  value=?(orr      r1, r1, #0xf)           wait_us=?(ldr      r2, [pc, #0x1d4] ; =0x13880)
+46c3a(f 93b50)  reg=0x4f  value=?(bic      r1, r1, #0xf)           wait_us=2
+46c52(f 93b68)  reg=0x50  value=?(bic      r1, r1, #0xf)           wait_us=2
+46cd8(f 93bee)  reg=0x4e  value=?(orr      r1, r1, #3)             wait_us=0xc350
+46ce2(f 93bf8)  reg=0x76  value=4                                  wait_us=2
+46cec(f 93c02)  reg=0x4a  value=0xf                                wait_us=2
+46cf6(f 93c0c)  reg=0x4b  value=0xf                                wait_us=2
+46d00(f 93c16)  reg=0x4c  value=0xf                                wait_us=2
+46d0a(f 93c20)  reg=0x76  value=0                                  wait_us=2
+46d1e(f 93c34)  reg=0x57  value=?(orr      r1, r1, #5)             wait_us=2
+46d32(f 93c48)  reg=0x66  value=?(orr      r1, r1, #7)             wait_us=2
+46dc2(f 93cd8)  reg=0x76  value=4                                  wait_us=2
+46dcc(f 93ce2)  reg=0x4a  value=0x11                               wait_us=2
+46dd6(f 93cec)  reg=0x4b  value=0x11                               wait_us=2
+46de4(f 93cfa)  reg=0x4c  value=0x11                               wait_us=2
+46dee(f 93d04)  reg=0x76  value=0                                  wait_us=2
+46e02(f 93d18)  reg=0x57  value=?(orr      r1, r3, #5)             wait_us=2
+46e14(f 93d2a)  reg=0x66  value=?(orr      r1, r3, #7)             wait_us=0xc350
+46f96(f 93eac)  reg=0x4e  value=?(orr      r1, r3, #3)             wait_us=0x7530
+46ff8(f 93f0e)  reg=0x4e  value=?(orr      r1, r3, #0xc)           wait_us=?(ldr      r2, [pc, #0x28] ; =0x13880)
+47070(f 93f86)  reg=0x11  value=?(orr      r1, r1, #1)             wait_us=?(ldr      r2, [pc, #0x24] ; =0x186a0)
+470d6(f 93fec)  reg=0x76  value=1                                  wait_us=2
+470e0(f 93ff6)  reg=0x7c  value=0x53                               wait_us=2
+470ea(f 94000)  reg=0x7a  value=3                                  wait_us=2
+470f4(f 9400a)  reg=0x76  value=0                                  wait_us=2
+470fe(f 94014)  reg=0x14  value=0xb                                wait_us=2
+47110(f 94026)  reg=0x4f  value=0xa                                wait_us=2
+47120(f 94036)  reg=0x50  value=0x2a                               wait_us=2
+4712a(f 94040)  reg=0x52  value=1                                  wait_us=2
+47134(f 9404a)  reg=0x51  value=0x1a                               wait_us=2
+4713e(f 94054)  reg=0x4c  value=0x83                               wait_us=2
+47148(f 9405e)  reg=0x5f  value=0x2f                               wait_us=2
+47152(f 94068)  reg=0x60  value=0x10                               wait_us=2
+47160(f 94076)  reg=0x61  value=0                                  wait_us=2
+4716a(f 94080)  reg=0x16  value=0                                  wait_us=2
+4717a(f 94090)  reg=0x65  value=?(orr      r1, r3, #6)             wait_us=2
+47184(f 9409a)  reg=0x64  value=0                                  wait_us=2
+471c4(f 940da)  reg=0x76  value=1                                  wait_us=2
+471ce(f 940e4)  reg=0x7c  value=0x53                               wait_us=2
+471d8(f 940ee)  reg=0x7a  value=3                                  wait_us=2
+471e2(f 940f8)  reg=0x76  value=0                                  wait_us=2
+471f6(f 9410c)  reg=0x4f  value=?(mov      r1, r4)                 wait_us=2
+47206(f 9411c)  reg=0x50  value=?(mov      r1, r4)                 wait_us=2
+47210(f 94126)  reg=0x52  value=0x44                               wait_us=2
+4721a(f 94130)  reg=0x51  value=0x18                               wait_us=2
+47224(f 9413a)  reg=0x53  value=0x10                               wait_us=2
+4722e(f 94144)  reg=0x4c  value=0x83                               wait_us=2
+47238(f 9414e)  reg=0x64  value=0                                  wait_us=2
+472a2(f 941b8)  reg=0x76  value=2                                  wait_us=?(mov      r2, r1)
+472b8(f 941ce)  reg=0x76  value=0                                  wait_us=2
+47316(f 9422c)  reg=0x4e  value=?(orr      r1, r3, #3)             wait_us=?(ldr      r2, [pc, #0x28] ; =0x186a0)
+4743e(f 94354)  reg=0x70  value=0x78                               wait_us=?(ldr      r2, [pc, #0x34] ; =0x30d40)
+474a2(f 943b8)  reg=0x76  value=1                                  wait_us=2
+474b8(f 943ce)  reg=0x76  value=0                                  wait_us=2
+474f0(f 94406)  reg=0x4e  value=?(orr      r1, r3, #0xc)           wait_us=?(ldr      r2, [pc, #0x14] ; =0x186a0)
+47722(f 94638)  reg=0x70  value=7                                  wait_us=?(ldr      r2, [pc, #0x34] ; =0x30d40)
+477a2(f 946b8)  reg=0x66  value=?(and      r1, r3, #0xf8)          wait_us=2
+477b6(f 946cc)  reg=0x57  value=?(and      r1, r3, #0xfc)          wait_us=2
+477d6(f 946ec)  reg=0x4e  value=?(and      r1, r3, #0xfc)          wait_us=0xc8
+478b4(f 947ca)  reg=0x4e  value=?(and      r1, r1, #0xf0)          wait_us=0xc8
+4792a(f 94840)  reg=0x4f  value=?(orrs     r1, r5)                 wait_us=2
+47940(f 94856)  reg=0x50  value=?(orrs     r1, r5)                 wait_us=2
+479a8(f 948be)  reg=0x4e  value=?(and      r1, r1, #0xfc)          wait_us=0xc8
+47ae0(f 949f6)  reg=0x4e  value=?(and      r1, r1, #0xf0)          wait_us=0xc8
+47b26(f 94a3c)  reg=0x4f  value=?(orrs     r1, r5)                 wait_us=2
+47b3c(f 94a52)  reg=0x50  value=?(orrs     r1, r5)                 wait_us=2
+47b72(f 94a88)  reg=0x4e  value=?(and      r1, r1, #0xf3)          wait_us=0xc8
+47cfc(f 94c12)  reg=0x4f  value=?(bic      r1, r1, #0xf)           wait_us=2
+47d14(f 94c2a)  reg=0x50  value=?(bic      r1, r1, #0xf)           wait_us=2
+47d56(f 94c6c)  reg=0x4f  value=?(bic      r1, r1, #0xf)           wait_us=2
+47d6e(f 94c84)  reg=0x50  value=?(bic      r1, r1, #0xf)           wait_us=2

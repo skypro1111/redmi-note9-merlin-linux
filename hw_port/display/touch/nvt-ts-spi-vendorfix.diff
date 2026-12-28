@@ -1,0 +1,157 @@
+--- ../nvt_intree/novatek-nvt-ts-spi.c	2026-12-12 00:19:25
++++ nvt-ts-spi-vendorfix.c	2026-12-12 00:20:02
+@@ -3,17 +3,44 @@
+  * Driver for Novatek touchscreen controller.
+  *
+  * Copyright (c) 2025 Dinolek <git@dinolek.me>
++ *
++ * "vendorfix" variant for the Redmi Note 9 (merlin) bring-up: the in-tree
++ * novatek-nvt-ts-spi.c of the kernel tree at 00a2742ca with the places where
++ * it differs from the stock driver brought back to what the stock driver does
++ * (drivers/input/touchscreen/mediatek/NT36xxx_HOSTDL_SPI/ of the vendor
++ * kernel), plus a chip ID read. Every change is marked "vendorfix".
++ * It needs the unchanged novatek-nvt-ts-core.ko.
+  */
+ 
+ #include <linux/delay.h>
+ #include <linux/gpio/consumer.h>
++#include <linux/module.h>
+ #include <linux/spi/spi.h>
+ 
+ #include "novatek-nvt-ts.h"
+ 
+ #define INFO_PARTITIONS_OFFSET	0x30
+ 
+-#define NVT_TS_SPI_ENG_RST_ADDR	0x3fff6
++/*
++ * vendorfix: the stock driver writes the engineering reset to 0x7FFF80
++ * (nt36xxx.c:93 ENG_RST_ADDR, used at :423), the in-tree driver to 0x3fff6.
++ * Load with eng_rst_addr=0x3fff6 to get the in-tree behaviour back.
++ */
++static unsigned int eng_rst_addr = 0x7fff80;
++module_param(eng_rst_addr, uint, 0444);
++MODULE_PARM_DESC(eng_rst_addr, "address of the engineering reset write (stock 0x7fff80, in-tree 0x3fff6)");
++
++/*
++ * vendorfix: the stock driver ignores the dummy byte of a read
++ * (nt36xxx.c:228-254 copies from rbuf + 2), the in-tree driver fails the read
++ * unless that byte is 0xff. strict_status=1 gives the in-tree behaviour.
++ */
++static bool strict_status;
++module_param(strict_status, bool, 0644);
++MODULE_PARM_DESC(strict_status, "fail a read whose dummy byte is not 0xff (in-tree behaviour)");
++
++/* vendorfix: chip ID ("trim ID"), 6 bytes, nt36xxx.c:1508-1516 */
++#define NVT_TS_SPI_TRIM_ID_ADDR	0x1f64e
+ #define NVT_TS_SPI_TRANSFER_LEN	(63 * SZ_1K)
+ #define NVT_TS_SPI_FORCE_PAGE	BIT(24)
+ 
+@@ -55,7 +82,7 @@
+ 	gpiod_set_value_cansleep(data->reset_gpio, 1);
+ 	fsleep(1000);
+ 
+-	ret = regmap_write(regmap, NVT_TS_SPI_ENG_RST_ADDR, 0x5a);
++	ret = regmap_write(regmap, eng_rst_addr, 0x5a);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -70,7 +97,32 @@
+ 
+ 	msleep(20);
+ 
+-	return regmap_write(regmap, mem_map->spi_rd_fast, 0x00);
++	ret = regmap_write(regmap, mem_map->spi_rd_fast, 0x00);
++	if (ret)
++		return ret;
++
++	/*
++	 * vendorfix: read the chip ID the way nvt_ts_check_chip_ver_trim()
++	 * does, right after the bootloader reset. It needs no firmware in the
++	 * chip. The stock table (nt36xxx_mem_map.h:265-282) takes these as an
++	 * NT36672A: byte 0 = 0a or 0b, bytes 3..5 = 72 66 03, 82 66 03,
++	 * 25 65 03, 72 65 03, 70 66 03 or 72 67 03. Not fatal here: the answer
++	 * is for the log.
++	 */
++	{
++		u8 id[6] = { 0 };
++		int err = regmap_raw_read(regmap, NVT_TS_SPI_TRIM_ID_ADDR, id,
++					  sizeof(id));
++
++		if (err)
++			dev_warn(data->dev, "trim id read failed: %d\n", err);
++		else
++			dev_info(data->dev,
++				 "trim id %6ph (NT36672A: 0a|0b xx xx then 72 66 03, 82 66 03, 25 65 03, 72 65 03, 70 66 03 or 72 67 03)\n",
++				 id);
++	}
++
++	return 0;
+ }
+ 
+ static int nvt_ts_spi_upload_partition(const struct device *dev,
+@@ -171,7 +223,13 @@
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = regmap_raw_write(regmap, length_addr, &length, 3);
++	/*
++	 * vendorfix: 2 length bytes. NT36672A has hw_crc = 1
++	 * (nt36xxx_mem_map.h:228-231) and for that the stock driver writes 2
++	 * bytes (nt36xxx_fw_update.c nvt_set_bld_crc_bank). A third byte would
++	 * land on 0x3f11a (ILM) and on 0x3f132 = DMA_CRC_EN_ADDR (DLM).
++	 */
++	ret = regmap_raw_write(regmap, length_addr, &length, 2);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -288,15 +346,23 @@
+ 		return ret;
+ 	}
+ 
++	/*
++	 * vendorfix: the stock driver takes any reset state from 0xa0 (INIT)
++	 * to 0xaf (nt36xxx.c:564-590, nt36xxx.h:164-168); the firmware moves on
++	 * to 0xa1..0xa3 by itself, so "== 0xa0" can miss it.
++	 */
+ 	ret = regmap_read_poll_timeout(
+ 		data->regmap, mem_map->event_buffer | NVT_TS_RESET_STATUS_START,
+-		status, status == 0xa0, 10000, 100000);
++		status, status >= 0xa0 && status <= 0xaf, 10000, 200000);
+ 	if (ret) {
+ 		dev_err(dev, "firmware failed to boot, status: 0x%02x\n",
+ 			status);
+ 		return ret;
+ 	}
+ 
++	dev_info(dev, "firmware %s running, reset state 0x%02x\n",
++		 data->fw_name, status);
++
+ 	return 0;
+ }
+ 
+@@ -358,8 +424,15 @@
+ 		return ret;
+ 
+ 	if (status != 0xff) {
+-		dev_err(&spi->dev, "read failed, status: 0x%02x\n", status);
+-		return -EIO;
++		if (strict_status) {
++			dev_err(&spi->dev, "read failed, status: 0x%02x\n",
++				status);
++			return -EIO;
++		}
++		/* vendorfix: the stock driver does not look at this byte */
++		dev_warn_ratelimited(&spi->dev,
++				     "read: dummy byte 0x%02x, not 0xff (ignored)\n",
++				     status);
+ 	}
+ 
+ 	return 0;
+@@ -450,6 +523,6 @@
+ };
+ module_spi_driver(nvt_ts_spi_driver);
+ 
+-MODULE_DESCRIPTION("Novatek spi touchscreen driver");
++MODULE_DESCRIPTION("Novatek spi touchscreen driver (merlin vendorfix variant)");
+ MODULE_AUTHOR("Hans de Goede <hdegoede@redhat.com>");
+ MODULE_LICENSE("GPL");

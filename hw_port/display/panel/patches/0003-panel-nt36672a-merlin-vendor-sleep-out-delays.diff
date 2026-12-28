@@ -1,0 +1,20 @@
+--- a/drivers/gpu/drm/panel/panel-novatek-nt36672a.c	2026-12-12 00:26:37
++++ b/drivers/gpu/drm/panel/panel-novatek-nt36672a.c	2026-12-12 00:26:57
+@@ -480,10 +480,14 @@
+ 	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x53, 0x24);
+ 	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x55, 0x00);
+ 
+-	mipi_dsi_dcs_exit_sleep_mode_multi(dsi_ctx);
+-	mipi_dsi_msleep(dsi_ctx, 70);
+-	mipi_dsi_dcs_set_display_on_multi(dsi_ctx);
++	/*
++	 * Delays of the vendor table
++	 * (nt36672A_fhdp_dsi_vdo_tianma.c:153-156): 0x11, 120 ms, 0x29, 20 ms
++	 */
++	mipi_dsi_dcs_exit_sleep_mode_multi(dsi_ctx);
+ 	mipi_dsi_msleep(dsi_ctx, 120);
++	mipi_dsi_dcs_set_display_on_multi(dsi_ctx);
++	mipi_dsi_msleep(dsi_ctx, 20);
+ }
+ 
+ static void txd_x00td_init_cmds(struct mipi_dsi_multi_context *dsi_ctx)

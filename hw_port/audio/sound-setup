@@ -1,0 +1,157 @@
+#!/bin/sh
+# sound-setup: mixer routes for the mt6768-sound card of the Redmi Note 9 (merlin).
+#
+# The card has no default route: until one is set, opening a PCM fails with
+# "no backend DAIs enabled". Play on hw:mt6768sound,0 (Playback_1), record on
+# hw:mt6768sound,3 (Capture_1), 48 kHz, 2 channels, S16_LE.
+#
+#   sound-setup speaker [dB]     loudspeaker through the CS35L41 amplifier (I2S3); only the
+#                                left channel of the stream is played. dB = digital volume,
+#                                -60..0, default -10
+#   sound-setup earpiece [0-18]  earpiece through the MT6358 codec (Handset Volume, 1 dB
+#                                steps from -10 dB; default 8 = -2 dB). NOT PROVEN to make
+#                                sound: see hw_port/audio/NOTES.md
+#   sound-setup headphones [0-18] 3.5 mm jack through the MT6358 codec (Headphone Volume,
+#                                1 dB steps from -10 dB; default 0 = -10 dB, the quietest,
+#                                because somebody may be wearing them). Not tested
+#   sound-setup auto             pick by the jack state of the mt6358_accdet module:
+#                                headset -> headphones + headset-mic, headphones ->
+#                                headphones + mic, nothing -> speaker + mic
+#   sound-setup jack             print the jack state (needs the mt6358_accdet module)
+#   sound-setup mic [0-4]        the two built-in microphones on Capture_1: channel 0 = AIN0,
+#                                channel 1 = AIN2. Gain in 6 dB steps, default 2 (12 dB)
+#   sound-setup headset-mic [0-4] headset microphone (AIN1) on channel 0 of Capture_1
+#   sound-setup monitor on|off   amplifier voltage (ch 0) and current (ch 1) monitors on
+#                                hw:mt6768sound,4 (Capture_2) while the speaker plays
+#   sound-setup off              all routes off (as after boot: no PCM can be opened)
+#   sound-setup status           the controls this script touches
+#
+# This is the copy of hw_port/live/tools/sound-setup kept by the audio agent; it differs in
+# the headphones default, the "auto" and "jack" modes and the 'DAC In Mux' reset in "off".
+#
+# One output and one input can be active at a time: "speaker", "earpiece" and "headphones"
+# replace each other, so do "mic" and "headset-mic".
+
+CARD=mt6768sound
+set_() { amixer -q -c "$CARD" cset name="$1" "$2" || { echo "sound-setup: cannot set '$1' to '$2'" >&2; exit 1; }; }
+
+out_off() {
+	set_ 'I2S3_CH1 DL1_CH1 Switch' off; set_ 'I2S3_CH2 DL1_CH2 Switch' off
+	set_ 'ADDA_DL_CH1 DL1_CH1 Switch' off; set_ 'ADDA_DL_CH2 DL1_CH2 Switch' off
+	set_ 'Speaker Switch' off; set_ 'Earpiece Switch' off; set_ 'Headphone Switch' off
+	set_ 'RCV Mux' Open; set_ 'HPL Mux' Open; set_ 'HPR Mux' Open
+	set_ 'Handset Volume' 0; set_ 'Headphone Volume' 0,0
+	set_ 'DAC In Mux' 'Normal Path'          # never leave the codec's sine generator selected
+}
+
+vol_ok() {
+	case "$1" in ''|*[!0-9]*) echo "sound-setup: volume must be 0..18" >&2; exit 1 ;; esac
+	[ "$1" -le 18 ] || { echo "sound-setup: volume must be 0..18" >&2; exit 1; }
+}
+
+# Cable type as seen by the mt6358_accdet module: No_device, Headset_mic, Headset_no_mic
+jack_state() {
+	f=/sys/kernel/debug/mt6358-accdet/status
+	[ -r "$f" ] || { echo "sound-setup: no jack detection (load mt6358_accdet.ko, run as root)" >&2; exit 1; }
+	awk '$1 == "cable:" {print $2}' "$f"
+}
+
+in_off() {
+	set_ 'UL1_CH1 ADDA_UL_CH1 Switch' off; set_ 'UL1_CH2 ADDA_UL_CH2 Switch' off
+	set_ 'Internal Mic Switch' off; set_ 'Headset Mic Switch' off
+	set_ 'PGA L Mux' None; set_ 'PGA R Mux' None
+	set_ 'ADC L Mux' Idle; set_ 'ADC R Mux' Idle
+	set_ 'Mic Type Mux' Idle; set_ 'PGA Volume' 0,0
+}
+
+in_common() {
+	set_ 'UL1_CH1 ADDA_UL_CH1 Switch' on; set_ 'UL1_CH2 ADDA_UL_CH2 Switch' on
+	set_ 'Mic Type Mux' ACC
+	set_ 'ADC L Mux' 'Left Preamplifier'; set_ 'ADC R Mux' 'Right Preamplifier'
+}
+
+case "$1" in
+speaker)
+	db=${2:--10}
+	[ "$db" -le 0 ] && [ "$db" -ge -60 ] || { echo "sound-setup: volume must be -60..0 dB" >&2; exit 1; }
+	out_off
+	set_ 'I2S3_CH1 DL1_CH1 Switch' on; set_ 'I2S3_CH2 DL1_CH2 Switch' on
+	set_ 'PCM Source' ASP
+	set_ 'Analog PCM Volume' 0                       # amplifier gain at its minimum (0.5 dB)
+	set_ 'Digital PCM Volume' $((817 + db * 8))      # 0.125 dB per step, 817 = 0 dB
+	set_ 'Speaker Switch' on
+	;;
+earpiece)
+	# Route: DL1 (I5/I6) -> ADDA_DL (O3/O4) -> MTKAIF -> MT6358 DACL -> RCV Mux -> HS
+	# amplifier (pins HSP/HSN). The earpiece gets the left channel only.
+	v=${2:-8}; vol_ok "$v"
+	out_off
+	set_ 'ADDA_DL_CH1 DL1_CH1 Switch' on; set_ 'ADDA_DL_CH2 DL1_CH2 Switch' on
+	set_ 'DAC In Mux' 'Normal Path'
+	set_ 'RCV Mux' 'Voice Playback'
+	set_ 'Handset Volume' "$v"               # before the switch: the amplifier starts at this gain
+	set_ 'Earpiece Switch' on
+	;;
+headphones)
+	# Route: DL1 -> ADDA_DL -> MTKAIF -> MT6358 DACL/DACR -> HPL/HPR Mux -> HP amplifier.
+	v=${2:-0}; vol_ok "$v"
+	out_off
+	set_ 'ADDA_DL_CH1 DL1_CH1 Switch' on; set_ 'ADDA_DL_CH2 DL1_CH2 Switch' on
+	set_ 'DAC In Mux' 'Normal Path'
+	set_ 'HPL Mux' 'Audio Playback'; set_ 'HPR Mux' 'Audio Playback'
+	set_ 'Headphone Volume' "$v,$v"          # before the switch: the ramp ends at this gain
+	set_ 'Headphone Switch' on
+	;;
+auto)
+	case "$(jack_state)" in
+	Headset_mic) "$0" headphones && "$0" headset-mic && echo "headset: headphones + headset-mic" ;;
+	Headset_no_mic) "$0" headphones && "$0" mic && echo "headphones + built-in mics" ;;
+	No_device) "$0" speaker && "$0" mic && echo "nothing plugged: speaker + built-in mics" ;;
+	*) echo "sound-setup: unknown jack state" >&2; exit 1 ;;
+	esac
+	;;
+jack)
+	jack_state
+	;;
+mic)
+	in_off; in_common
+	set_ 'PGA L Mux' AIN0; set_ 'PGA R Mux' AIN2
+	set_ 'PGA Volume' "${2:-2},${2:-2}"
+	set_ 'Internal Mic Switch' on
+	;;
+headset-mic)
+	in_off; in_common
+	set_ 'PGA L Mux' AIN1; set_ 'PGA R Mux' None
+	set_ 'PGA Volume' "${2:-2},${2:-2}"
+	set_ 'Headset Mic Switch' on
+	;;
+monitor)
+	case "$2" in on|off) ;; *) echo "sound-setup: monitor on|off" >&2; exit 1 ;; esac
+	set_ 'ASP TX1 Source' VMON; set_ 'ASP TX2 Source' IMON
+	set_ 'UL2_CH1 I2S0_CH1 Switch' "$2"; set_ 'UL2_CH2 I2S0_CH2 Switch' "$2"
+	;;
+off)
+	out_off; in_off
+	set_ 'UL2_CH1 I2S0_CH1 Switch' off; set_ 'UL2_CH2 I2S0_CH2 Switch' off
+	;;
+status)
+	for c in 'I2S3_CH1 DL1_CH1 Switch' 'I2S3_CH2 DL1_CH2 Switch' 'ADDA_DL_CH1 DL1_CH1 Switch' \
+		'ADDA_DL_CH2 DL1_CH2 Switch' 'Speaker Switch' 'Earpiece Switch' 'Headphone Switch' \
+		'PCM Source' 'Analog PCM Volume' 'Digital PCM Volume' 'RCV Mux' 'Handset Volume' \
+		'HPL Mux' 'HPR Mux' 'Headphone Volume' 'DAC In Mux' \
+		'UL1_CH1 ADDA_UL_CH1 Switch' 'UL1_CH2 ADDA_UL_CH2 Switch' 'Mic Type Mux' 'ADC L Mux' \
+		'ADC R Mux' 'PGA L Mux' 'PGA R Mux' 'PGA Volume' 'Internal Mic Switch' \
+		'Headset Mic Switch' 'UL2_CH1 I2S0_CH1 Switch' 'UL2_CH2 I2S0_CH2 Switch'; do
+		v=$(amixer -c "$CARD" cget name="$c" | awk -F= '/: values=/{print $2}')
+		case "$c" in
+		*Mux|'PCM Source')
+			v=$(amixer -c "$CARD" cget name="$c" | awk -v n="$v" -F"'" '$0 ~ "Item #" n " "{print $2}') ;;
+		esac
+		printf '%-30s %s\n' "$c" "$v"
+	done
+	;;
+*)
+	sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'
+	exit 1
+	;;
+esac

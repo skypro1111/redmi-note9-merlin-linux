@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Stage A of the modem plan (hw_port/modem/SCOPING.md, sections 6 and 7):
+ * take the two memory blocks of the modem away from Linux.
+ *
+ *   modem block   0xAE000000 + 0x08000000 (128 MiB): md1rom at 0xAE000000,
+ *                 md1dsp at 0xB5000000 (stock LK load addresses,
+ *                 ref/stock_lk_modem_load.log; mem_size 0x7E00000)
+ *   shared block  0x76000000 + 0x04000000 (64 MiB): stock ap_md_c_smem at
+ *                 0x76000000 (12 MiB) and ap_md_nc_smem at 0x78000000 (16 MiB)
+ *
+ * no-map: the kernel neither uses nor maps them; a driver maps them itself
+ * later. Nothing refers to these nodes yet, so this overlay only costs
+ * 192 MiB of RAM. It is applied on top of
+ * mainline_boot/out/mt6768-xiaomi-merlin-nt36672a-ktd3137-connsys-lpreset-hw.dtb
+ * by build_dtb.sh.
+ */
+/dts-v1/;
+/plugin/;
+
+&{/reserved-memory} {
+	md1_mem: modem@ae000000 {
+		reg = <0x0 0xae000000 0x0 0x08000000>;
+		no-map;
+	};
+
+	md1_smem: modem-shared@76000000 {
+		reg = <0x0 0x76000000 0x0 0x04000000>;
+		no-map;
+	};
+};

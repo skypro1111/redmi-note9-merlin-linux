@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Draft (unverified): ModemManager tags for the merlin MD1 AT tty and ccmni.
+# Needs ccci_md_all at_tty=1 (ttyC0 in /sys/class/tty). Check the parent name
+# with `udevadm info -a -n /dev/ttyC0` first; "mddriver" is our DT node name.
+# Adapted from zinwa-q25-linux packages/modemmanager-q25/77-mm-mtk-ccci.rules.
+ACTION!="add|change|move|bind", GOTO="mm_merlin_end"
+# Only the UART2 AT stream; never let MM probe the CCCI FS/RPC/log char nodes.
+SUBSYSTEM=="tty", KERNEL=="ttyC0", KERNELS=="mddriver", GOTO="mm_merlin_process"
+# ccmni net devices have no sysfs parent: group them with the AT port explicitly.
+SUBSYSTEM=="net", KERNEL=="ccmni[0-9]*", TEST=="/sys/bus/platform/devices/mddriver", GOTO="mm_merlin_process"
+GOTO="mm_merlin_end"
+LABEL="mm_merlin_process"
+ENV{ID_MM_CANDIDATE}="1"
+ENV{ID_MM_DEVICE_PROCESS}="1"
+ENV{ID_MM_MTK_CCCI}="1"
+ENV{ID_MM_PHYSDEV_UID}="merlin-md1"
+SUBSYSTEM=="tty", ENV{ID_MM_PORT_TYPE_AT_PRIMARY}="1"
+LABEL="mm_merlin_end"

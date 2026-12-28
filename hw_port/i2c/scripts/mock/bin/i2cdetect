@@ -1,0 +1,22 @@
+#!/bin/sh
+. "$(dirname "$0")/lib.sh"
+first=8; last=119
+[ $# -ge 5 ] && { first=$(($4)); last=$(($5)); }
+echo "     0  1  2  3  4  5  6  7  8  9  a  b  c  d  e  f"
+row=0
+while [ $row -lt 8 ]; do
+	printf '%x0:' $row
+	col=0
+	while [ $col -lt 16 ]; do
+		ad=$((row * 16 + col)); h=$(printf '%02x' $ad)
+		if [ $ad -lt $first ] || [ $ad -gt $last ]; then printf '   '
+		elif [ $h = 10 ] || [ $h = 36 ]; then printf ' UU'
+		elif must_hang $h i2cdetect; then sleep 2; rec $h 0 1 -110 fifo; printf ' --'
+		elif [ $h = 50 ] || [ $h = 51 ] || [ $h = 52 ]; then rec $h 0 1 0 fifo; printf ' %s' $h
+		elif [ "$MOCK" = broken ]; then rec $h 0 1 0 fifo; printf ' %s' $h
+		else rec $h 0 1 -6 fifo; printf ' --'; fi
+		col=$((col + 1))
+	done
+	echo
+	row=$((row + 1))
+done

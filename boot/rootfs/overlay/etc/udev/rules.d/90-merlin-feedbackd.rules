@@ -1,0 +1,2 @@
+# Vibration motor of the Redmi Note 9 (regulator-haptic input device) for feedbackd (Phosh haptics)
+ACTION!="remove", SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="regulator-haptic", TAG+="uaccess", ENV{FEEDBACKD_TYPE}="vibra"

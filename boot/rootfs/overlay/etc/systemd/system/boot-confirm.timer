@@ -1,0 +1,10 @@
+[Unit]
+Description=Confirm a good boot to U-Boot: 40 s after start, then every minute
+
+[Timer]
+OnBootSec=40s
+OnUnitActiveSec=60s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

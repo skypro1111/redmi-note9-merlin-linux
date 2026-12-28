@@ -1,0 +1,7 @@
+#!/bin/sh
+echo "[ 0.5] i2c-mt6768 11011000.i2c: i2c-4: channel offset 0x100, 400000 Hz from 124800000 Hz"
+cat "${MOCKROOT:?}/kmsg" 2>/dev/null
+[ -z "$MOCK_FOREIGN" ] || {
+	echo "[ 9.0] i2c-mt6768 11009000.i2c: fifo a=10 w=2 r=2 ctl=00b8/00b8 mask=0129 irqs=0 raw=0000,0000,0000,0000 stat=0000 late=0000 start=0003 fifo=0001 dbg=0000 err=0000 ret=-110 pre=0000/0000/0000/0001 us=2000000 irq_us=0 t=1 #5"
+	echo "[ 9.0] i2c-mt6768 11009000.i2c: recover timeout ran=0f/7f ch start,stat,dbg 0003,0000,0000 > 0000,0000,0000 > 0000,0000,0000 shadow 0000,0000,0000 > 0000,0000,0000 > 0000,0000,0000"
+}

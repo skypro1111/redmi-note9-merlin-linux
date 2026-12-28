@@ -1,0 +1,41 @@
+#!/bin/sh
+# Loads one group of out-of-tree hardware drivers kept outside /lib/modules, after the boot has
+# been confirmed (hw-up.timer). usage: hw-up gauge|touch|imu
+# Each group has its own guard: a flag file is written before loading and removed afterwards. If a
+# load ever hangs the phone, the flag is still there after the reset and that group is skipped until
+# someone removes /var/lib/hw-up/<group>.loading. The other groups and the cameras are not affected.
+G=$1
+DIR=/usr/local/lib/hw/$(uname -r)/$G
+FLAG=/var/lib/hw-up/$G.loading
+case $G in
+gauge)	MODS="mt6358_fg_lite"; LOADED=/sys/module/mt6358_fg_lite
+	check() { [ -d /sys/class/power_supply/mt6358-battery ] && echo "gauge: $(cat /sys/class/power_supply/mt6358-battery/capacity) %"; } ;;
+touch)	MODS="novatek-nvt-ts-core novatek-nvt-ts-spi"; LOADED=/sys/module/novatek_nvt_ts_spi
+	FW=/lib/firmware/nt36672a_tl065fvxm03_01.bin
+	# The touch controller is built into the panel: its firmware only boots while the panel is on.
+	# Phosh switches the panel off after a minute without input, so wait for it to be on (up to 1 h).
+	D=/sys/class/drm/card1-DSI-1/dpms; n=0
+	while [ -e $D ] && [ "$(cat $D)" != On ] && [ $n -lt 1800 ]; do [ $n = 0 ] && echo "touch: waiting for the screen to be on"; sleep 2; n=$((n+1)); done
+	check() { d=$(basename "$(readlink /sys/bus/spi/devices/spi0.0/driver 2>/dev/null)" 2>/dev/null); [ "$d" = novatek-nvt-ts-spi ] && echo "touch: bound to spi0.0"; } ;;
+imu)	MODS="inv_sensors_timestamp inv-icm42600 inv-icm42600-spi"; LOADED=/sys/module/inv_icm42600_spi
+	[ -n "$(grep -l icm40607 /sys/firmware/devicetree/base/soc/spi@*/imu@0/compatible 2>/dev/null)" ] || { echo "imu: the device tree has no ICM-40607 node"; exit 0; }
+	check() { grep -q accel /sys/bus/iio/devices/iio:device*/name 2>/dev/null && echo "imu: $(grep -h icm /sys/bus/iio/devices/iio:device*/name | tr "\n" " ")"; } ;;
+*)	echo "usage: hw-up gauge|touch|imu"; exit 2 ;;
+esac
+[ -d "$DIR" ] || { echo "$G: no modules for $(uname -r)"; exit 0; }
+[ -z "$FW" ] || [ -e "$FW" ] || { echo "$G: firmware $FW is missing"; exit 1; }
+if [ -e "$FLAG" ]; then
+	echo "$G: the previous load did not finish: not loading. Remove $FLAG to try again"
+	exit 0
+fi
+[ -e "$LOADED" ] && { echo "$G: already loaded"; exit 0; }
+mkdir -p /var/lib/hw-up && touch "$FLAG" && sync
+rc=0
+for m in $MODS; do
+	insmod "$DIR/$m.ko" || { echo "$G: insmod $m failed"; rc=1; break; }
+	sleep 0.3
+done
+sleep 1
+check || { echo "$G: loaded, but the device did not appear"; rc=1; }
+rm -f "$FLAG"; sync
+exit $rc

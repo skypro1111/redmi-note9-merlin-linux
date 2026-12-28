@@ -1,0 +1,41 @@
+#!/bin/sh
+# charge-tune: pick the highest input current limit the attached charger really sustains.
+# Why: the SMB1351 runs AICL (input current limit) in high-current mode. With a weak adapter or
+# cable, asking for 1 A or more makes VBUS dip, AICL backs off and stays far below even 500 mA,
+# so the phone discharges while the charger reports "Charging, Fast" (measured 2026-12-14:
+# limit 500/685 mA -> battery +255..+305 mA; limit 1000..2000 mA -> battery -80..-185 mA).
+# Setting USB500 mode (500 mA) resets AICL. Each step is kept only if the battery current does
+# not drop. Writes nothing but the charger's input_current_limit sysfs knob (driver path).
+# charge-tune.timer runs this every 2 min: it tunes once per plug-in (flag /run/charge-tune.done,
+# removed when the charger goes away) and again when the flag is older than 6 h.
+# Force a run: sudo rm /run/charge-tune.done; sudo systemctl start charge-tune. Log: journalctl -u charge-tune
+P=/sys/class/power_supply/smb1351-usb
+B=/sys/class/power_supply/mt6358-battery
+F=/run/charge-tune.done
+STEPS="685000 1000000 1500000 2000000"
+if [ "$(cat $P/online 2>/dev/null)" != 1 ]; then rm -f $F; exit 0; fi
+[ -e $F ] && [ -z "$(find $F -mmin +360)" ] && exit 0
+touch $F
+setl() { echo "$1" > $P/input_current_limit; }
+avg() {	# mean battery current over 5 s, mA (positive = charging)
+	s=0; for i in 1 2 3 4 5; do s=$((s + $(cat $B/current_now))); sleep 1; done; echo $((s / 5000))
+}
+if [ ! -e $B/current_now ]; then
+	setl 500000; echo "charge-tune: no fuel gauge, input limit 500 mA (USB500 mode, safe default)"; exit 0
+fi
+setl 500000; sleep 6
+best=500000; best_ma=$(avg)
+echo "charge-tune: 500 mA -> battery $best_ma mA"
+for l in $STEPS; do
+	setl $l; sleep 8
+	ma=$(avg); got=$(cat $P/input_current_limit)
+	echo "charge-tune: $((got / 1000)) mA -> battery $ma mA"
+	if [ "$ma" -ge $((best_ma - 40)) ]; then
+		best=$got; [ "$ma" -gt "$best_ma" ] && best_ma=$ma
+	else
+		break
+	fi
+done
+# back through USB500 so AICL starts fresh, then the chosen limit
+setl 500000; sleep 2; setl $best; sleep 8
+echo "charge-tune: input limit $((best / 1000)) mA, battery now $(avg) mA"

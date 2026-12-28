@@ -1,0 +1,349 @@
+#!/bin/sh
+# USB host (OTG) mode of the phone's USB-C port. Redmi Note 9 (merlin), mainline kernel.
+#
+# The kernel already does the switching by itself: the Type-C chip (WUSB3801, i2c7 0x60) sees
+# what is plugged in, and for a device (an OTG adapter pulls CC down) the wusb3801 driver turns
+# on the 5 V boost of the charger (SMB1351, regulator smb1351-usb-otg-vbus) and sets the USB
+# controller's role switch to host. This script selects how the port behaves, checks what the
+# kernel did and puts everything back.
+#
+#   usb-host status                 everything, read-only
+#   usb-host devices                what is enumerated on the port (lsusb from sysfs)
+#   usb-host on [--wait S]          host only: the port offers 5 V to whatever is plugged in and
+#                                   never acts as a gadget; waits S s (default 20) for a device.
+#                                   The port stays host-only (no link to a computer) until
+#                                   `usb-host off` or a reboot, also when no device came (exit 4)
+#   usb-host on --ext-power         a powered adapter or hub feeds the port (the phone charges):
+#                                   only the data role is forced to host, the boost stays off
+#   usb-host on --force             last resort when the Type-C chip sees nothing: role host and
+#                                   boost on by hand. Refused if any voltage is on the port
+#   usb-host auto                   boot default: host with an OTG adapter, gadget with a computer
+#   usb-host off                    boost off, gadget role; the port stays sink-only (gadget only)
+#                                   until `usb-host auto` or a reboot
+#   usb-host verify                 is host mode really up (role, boost, 5 V on VBUS)
+#   usb-host restart-session        host role off and on again (the vendor's session restart)
+#   usb-host rebind                 make the wusb3801 driver read the chip state again
+#   usb-host state | vbus           one word / one number, for scripts
+#
+# Exit status: 0 done, 1 `off` could not confirm that host mode is off, 2 refused by a safety
+# check, 3 host mode did not come up right (it was switched off again), 4 no device appeared.
+#
+# Never run i2cdetect or any other scan on bus 7: see NOTES.md section 7.
+
+S=${SYSROOT:-}				# prefix for /sys, for the offline test
+REGTOOL=${USBHOST_REG:-usbhost-reg}	# optional: register reads of the two chips
+CC_I2C=7-0060
+VBUS_ABSENT=1000			# mV: below this nobody drives VBUS
+VBUS_MIN=4400				# mV: window of a good 5 V
+VBUS_MAX=5600
+
+say() { echo "usb-host: $*"; }
+die() { rc=$1; shift; echo "usb-host: $*" >&2; exit "$rc"; }
+nap() { if [ -n "$USBHOST_FAST" ]; then sleep 0.15; else sleep "$1"; fi; }	# FAST: offline test only
+rdf() { cat "$1" 2>/dev/null; }
+bracket() { sed -n 's/.*\[\([a-z_]*\)\].*/\1/p'; }
+have_reg() { command -v "$REGTOOL" >/dev/null 2>&1; }
+
+find_paths() {
+	TYPEC=
+	for p in "$S"/sys/class/typec/port*; do
+		[ -e "$p/port_type" ] && { TYPEC=$p; break; }
+	done
+	ROLE=
+	for p in "$S"/sys/class/usb_role/*-role-switch/role; do
+		[ -e "$p" ] && { ROLE=$p; break; }
+	done
+	REG=
+	for p in "$S"/sys/class/regulator/regulator.*; do
+		[ "$(rdf "$p/name")" = smb1351-usb-otg-vbus ] && { REG=$p; break; }
+	done
+	CHG=$S/sys/class/power_supply/smb1351-usb
+	ADC=
+	for p in "$S"/sys/bus/iio/devices/iio:device*; do
+		[ "$(rdf "$p/name")" = MT6358 ] || continue
+		# channel 1 is the PMIC's VCDT input: VBUS through a 330k / 39k divider
+		l=$(rdf "$p/in_voltage1_label")
+		if [ -z "$l" ] || [ "$l" = cdt_v ]; then ADC=$p; fi
+		break
+	done
+}
+find_paths
+
+# VBUS in mV, -1 if it cannot be measured
+vbus_mv() {
+	[ -n "$ADC" ] || { echo -1; return; }
+	r=$(rdf "$ADC/in_voltage1_raw"); s=$(rdf "$ADC/in_voltage1_scale")
+	awk -v r="$r" -v s="$s" 'BEGIN { if (r == "" || s == "") print -1; else printf "%d\n", r * s * 369 / 39 }'
+}
+vbus_ok() { [ "$1" -ge $VBUS_MIN ] && [ "$1" -le $VBUS_MAX ]; }
+
+# What the Type-C chip sees, as the kernel recorded it:
+#   none       nothing attached
+#   device     a sink: OTG adapter, flash drive, hub. The phone is host and supplies 5 V
+#   source     a computer or a charger. The phone is the gadget and takes power
+#   accessory  audio or debug accessory
+cc_state() {
+	[ -n "$TYPEC" ] || { echo unknown; return; }
+	[ -e "${TYPEC}-partner" ] || { echo none; return; }
+	a=$(rdf "${TYPEC}-partner/accessory_mode")
+	[ -z "$a" ] || [ "$a" = none ] || { echo accessory; return; }
+	case "$(rdf "$TYPEC/power_role" | bracket)" in
+	source) echo device;;
+	sink) echo source;;
+	*) echo unknown;;
+	esac
+}
+port_type() { rdf "$TYPEC/port_type" | bracket; }
+role() { rdf "$ROLE"; }
+# The regulator's state file reads the charger's OTG enable bit, whoever set it (the driver's
+# regmap has no cache, mainline smb1351-charger.c:710-715).
+boost() { if [ -n "$REG" ] && [ -e "$REG/state" ]; then rdf "$REG/state"; else echo unknown; fi; }
+# The same bit straight from the chip (register 0x32 bit 0) when the helper is installed. This
+# is what `off` and `verify` go by; without the helper they fall back to the state file.
+boost_real() {
+	x=
+	have_reg && x=$("$REGTOOL" smb r 0x32 2>/dev/null)
+	case $x in
+	0x[0-9a-f][0-9a-f]) if [ $(( $x & 1 )) -eq 1 ]; then echo enabled; else echo disabled; fi;;
+	*) boost;;
+	esac
+}
+
+# Port type and the matching "try" setting. The register values this gives are the vendor's:
+# source 0x02, sink 0x00 (tcpc_wusb3801.c:562-567), dual with try-sink 0x24 (:1026-1027).
+set_port() {
+	[ "$(port_type)" = "$1" ] && return 0
+	case $1 in dual) pref=sink;; *) pref=none;; esac
+	echo $pref > "$TYPEC/preferred_role" 2>/dev/null
+	echo "$1" > "$TYPEC/port_type" 2>/dev/null || { say "could not set port_type to $1"; return 1; }
+}
+
+need_port() {
+	[ -n "$TYPEC" ] || die 2 "no Type-C port in /sys/class/typec: the wusb3801 driver is not bound"
+	[ -n "$ROLE" ] || die 2 "no USB role switch in /sys/class/usb_role"
+}
+
+# Identity of the two chips. Without the helper nothing is checked (said in the output).
+check_ids() {
+	if ! have_reg; then
+		say "note: $REGTOOL not installed, chip identity not checked"
+		return 0
+	fi
+	"$REGTOOL" id || return 1
+}
+
+usb_bus() {	# the root hub of the phone's own controller
+	for u in "$S"/sys/bus/usb/devices/usb*; do
+		[ -e "$u" ] || continue
+		case "$(readlink -f "$u")" in *musb-hdrc*) basename "$u" | sed 's/usb//'; return;; esac
+	done
+}
+
+do_devices() {
+	b=$(usb_bus)
+	[ -n "$b" ] || { echo "no root hub of the phone's USB controller"; return 1; }
+	n=0
+	for d in "$S"/sys/bus/usb/devices/"$b"-*; do
+		[ -e "$d/idVendor" ] || continue		# skips interfaces (1-1:1.0)
+		n=$((n + 1))
+		bn=$(basename "$d")
+		drv=; tty=; blk=
+		for i in "$d":*; do
+			[ -e "$i" ] || continue
+			x=$(readlink -f "$i/driver" 2>/dev/null)
+			[ -n "$x" ] && drv="$drv $(basename "$x")"
+			for t in "$i"/tty/tty* "$i"/ttyUSB*; do		# cdc-acm, usb-serial
+				[ -e "$t" ] && tty="$tty $(basename "$t")"
+			done
+		done
+		for q in "$S"/sys/block/sd*; do
+			[ -e "$q" ] || continue
+			case "$(readlink -f "$q")" in */"$bn"/"$bn":*) blk="$blk $(basename "$q")";; esac
+		done
+		echo "DEVICE $bn $(rdf "$d/idVendor"):$(rdf "$d/idProduct") speed=$(rdf "$d/speed") class=$(rdf "$d/bDeviceClass") \"$(rdf "$d/manufacturer")\" \"$(rdf "$d/product")\" drivers=$(echo $drv | tr ' ' ',') tty=$(echo $tty | tr ' ' ',') disk=$(echo $blk | tr ' ' ',')"
+	done
+	echo "devices on bus $b: $n"
+	[ $n -gt 0 ]
+}
+
+do_status() {
+	echo "type-c port   $(basename "${TYPEC:-none}"): port_type $(port_type), attached: $(cc_state), power_role $(rdf "$TYPEC/power_role" | bracket), data_role $(rdf "$TYPEC/data_role" | bracket), preferred $(rdf "$TYPEC/preferred_role")"
+	echo "role switch   $(role)"
+	echo "vbus boost    $(boost) (regulator smb1351-usb-otg-vbus)$(have_reg && echo "; chip register 0x32 bit 0: $(boost_real)")"
+	echo "vbus          $(vbus_mv) mV (PMIC cdt_v x 369/39; -1 = not measurable)"
+	echo "charger       online $(rdf "$CHG/online"), $(rdf "$CHG/status")"
+	for m in "$S"/sys/class/udc/*/state; do
+		[ -e "$m" ] && echo "gadget        $(rdf "$m")"
+	done
+	for m in "$S"/sys/bus/platform/devices/musb-hdrc.*/mode; do
+		[ -e "$m" ] && echo "musb          $(rdf "$m")"
+	done
+	if have_reg; then "$REGTOOL" dump 2>&1 | sed 's/^/reg           /'; fi
+	do_devices | sed 's/^/usb           /'
+	return 0
+}
+
+# After the kernel saw a device: is VBUS really there and is the controller a host?
+verify_host() {
+	n=0
+	while [ $n -lt 15 ]; do
+		[ "$(role)" = host ] && [ "$(boost)" = enabled ] && break
+		nap 0.2; n=$((n + 1))
+	done
+	bad=
+	[ "$(role)" = host ] || bad="$bad role-is-$(role)"
+	[ "$(boost)" = enabled ] || bad="$bad boost-is-$(boost)"
+	[ "$(boost_real)" = enabled ] || bad="$bad otg-bit-is-off"
+	nap 0.3
+	v=$(vbus_mv)
+	if [ "$v" -ge 0 ]; then vbus_ok "$v" || bad="$bad vbus-${v}mV"; fi
+	if [ -n "$bad" ]; then say "host mode check failed:$bad"; return 3; fi
+	say "host mode: role host, boost enabled, VBUS $v mV"
+}
+
+do_off() {
+	need_port
+	st=$(cc_state)
+	# A computer on the cable and nothing switched on: leave the chip alone, a mode change
+	# under the attached computer could bounce the rescue link.
+	if [ "$st" = source ] && [ "$(boost_real)" != enabled ] && [ "$(role)" = device ]; then
+		say "off: already a gadget (boost $(boost_real), role device, port_type $(port_type)); nothing changed"
+		return 0
+	fi
+	rc=0
+	# 1. sink only: the chip stops offering power, the kernel sees the detach and drops VBUS.
+	#    The port stays sink-only afterwards. In that mode the chip cannot see an OTG adapter,
+	#    so going back to dual role here would switch host mode straight on again if the
+	#    adapter is still plugged in. `usb-host auto` (or a reboot) returns to dual role.
+	set_port sink
+	nap 1.5
+	# 2. boost still on: it was forced by hand, or the chip did not let go
+	if [ "$(boost_real)" = enabled ] && have_reg; then
+		say "boost still enabled: clearing the charger's OTG bit directly"
+		"$REGTOOL" otg 0 >/dev/null 2>&1
+		nap 0.3
+		[ "$(cc_state)" = device ] && say "the kernel still counts VBUS as on: after unplugging run usb-host rebind"
+	fi
+	# 3. still on and no other way: take the driver away, its remove() disables the regulator
+	unbound=
+	if [ "$(boost_real)" = enabled ] && [ -e "$S/sys/bus/i2c/drivers/wusb3801/unbind" ]; then
+		say "boost still enabled: unbinding the wusb3801 driver (bring it back with: usb-host rebind)"
+		echo $CC_I2C > "$S/sys/bus/i2c/drivers/wusb3801/unbind" 2>/dev/null
+		unbound=1
+		nap 0.5
+	fi
+	# 4. data role as the cable says. The wusb3801 driver sets the role only when the partner
+	#    changes, so a role forced by hand has to be undone here.
+	st=$(cc_state)
+	want=none
+	[ "$st" = source ] && want=device
+	[ -n "$unbound" ] && want=device	# no driver left to switch it when a computer is plugged in
+	[ "$(role)" = "$want" ] || echo $want > "$ROLE" 2>/dev/null
+	b=$(boost_real); v=$(vbus_mv)
+	[ "$b" = enabled ] && rc=1
+	[ "$(boost)" = enabled ] && rc=1
+	[ "$(role)" = host ] && rc=1
+	say "off: boost $b, role $(role), port_type $(port_type), attached: $st, VBUS $v mV"
+	[ -z "$unbound" ] && say "the port is sink-only now: a gadget for a computer, never a host. Boot default again: usb-host auto"
+	[ $rc -eq 0 ] || say "WARNING: host mode could not be confirmed off. Unplug everything from the port."
+	return $rc
+}
+
+do_on() {
+	mode=host; wait=20
+	while [ $# -gt 0 ]; do
+		case $1 in
+		--ext-power) mode=ext;;
+		--force) mode=force;;
+		--wait) shift; wait=$1;;
+		*) die 2 "unknown option $1";;
+		esac
+		shift
+	done
+	need_port
+	check_ids || die 2 "chip identity check failed: nothing changed"
+	st=$(cc_state); v=$(vbus_mv)
+
+	case $mode in
+	host)
+		[ "$st" = source ] && die 2 "a computer or charger is attached (VBUS $v mV). Unplug it first. For host mode on external power: usb-host on --ext-power"
+		[ "$st" = accessory ] && die 2 "an audio or debug accessory is attached"
+		if [ "$st" = none ] && [ "$v" -ge $VBUS_ABSENT ]; then
+			die 2 "VBUS is $v mV but the Type-C chip sees no partner: something feeds the port. Unplug it."
+		fi
+		if [ "$st" != device ]; then
+			set_port source || exit 2
+			t=0
+			while [ "$(cc_state)" != device ]; do
+				[ $t -ge $((wait * 2)) ] && {
+					say "no device within $wait s. The port stays host-only: plug the OTG adapter in, or run: usb-host off"
+					exit 4
+				}
+				nap 0.5; t=$((t + 1))
+			done
+		fi
+		verify_host || { do_off; exit 3; }
+		;;
+	ext)
+		[ "$st" = source ] || die 2 "--ext-power needs a powered adapter that the Type-C chip sees as a power source; attached now: $st"
+		if [ "$v" -ge 0 ] && ! vbus_ok "$v"; then
+			die 2 "VBUS is $v mV, not 5 V: refusing, the same voltage reaches the USB device"
+		fi
+		[ "$(boost_real)" = enabled ] && die 2 "the boost is on while a source is attached: run usb-host off"
+		echo host > "$ROLE" || die 3 "could not write the role switch"
+		[ "$(role)" = host ] || { do_off; exit 3; }
+		say "data role forced to host on external power (VBUS $v mV, boost off). Unplugging resets it."
+		;;
+	force)
+		have_reg || die 2 "--force needs $REGTOOL"
+		[ "$st" = none ] || die 2 "--force is only for a port where the Type-C chip sees nothing; attached now: $st"
+		[ "$v" -ge 0 ] || die 2 "--force needs the VBUS measurement and it is not available"
+		[ "$v" -lt $VBUS_ABSENT ] || die 2 "VBUS is $v mV: something feeds the port, the boost must not be switched on against it"
+		[ "$(rdf "$CHG/online")" = 0 ] || die 2 "the charger reports an input (online = $(rdf "$CHG/online"))"
+		echo host > "$ROLE" || die 3 "could not write the role switch"
+		"$REGTOOL" otg 1 >/dev/null || { do_off; exit 3; }
+		nap 0.4
+		v=$(vbus_mv)
+		if ! vbus_ok "$v"; then
+			say "VBUS is $v mV after switching the boost on: switching off"
+			do_off; exit 3
+		fi
+		say "FORCED: role host, boost on by hand, VBUS $v mV. The kernel does not know: end it with usb-host off."
+		;;
+	esac
+	return 0
+}
+
+do_restart_session() {
+	need_port
+	[ "$(cc_state)" = device ] || die 2 "no device attached (attached: $(cc_state))"
+	echo none > "$ROLE"; nap 0.3; echo host > "$ROLE"
+	say "session restarted, role $(role)"
+}
+
+do_rebind() {
+	d=$S/sys/bus/i2c/drivers/wusb3801
+	[ -d "$d" ] || die 2 "no wusb3801 driver"
+	[ -e "$d/$CC_I2C" ] && echo $CC_I2C > "$d/unbind"
+	nap 0.3
+	echo $CC_I2C > "$d/bind" || die 3 "bind failed"
+	nap 0.5
+	find_paths
+	say "wusb3801 rebound (port type back to the device tree default: $(port_type)). attached: $(cc_state), role $(role), boost $(boost)"
+}
+
+case ${1:-status} in
+status) do_status;;
+state) cc_state;;
+vbus) vbus_mv;;
+devices) do_devices;;
+on) shift; do_on "$@";;
+auto) need_port
+	[ "$(cc_state)" = none ] || say "note: something is attached ($(cc_state)); the chip's mode changes under it"
+	set_port dual && say "port_type $(port_type): host by itself with an OTG adapter, gadget with a computer";;
+off) do_off;;
+verify) need_port; verify_host;;
+restart-session) do_restart_session;;
+rebind) do_rebind;;
+*) sed -n '2,/^$/s/^# \{0,1\}//p' "$0"; exit 2;;
+esac

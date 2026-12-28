@@ -1,0 +1,12 @@
+# ov13b10_merlin: mainline ov13b10 + patches/0001 (OF match, 24 MHz clock).
+#   Renamed because CONFIG_VIDEO_OV13B10=y in the current kernel config; in a
+#   real build apply the patch to drivers/media/i2c/ov13b10.c instead.
+# ov2680, v4l2-cci: unmodified copies of the mainline files, built here only
+#   because CONFIG_VIDEO_OV2680 / CONFIG_V4L2_CCI_I2C are off in the current
+#   config. In a real build enable those options instead.
+obj-m += ov13b10_merlin.o
+obj-m += v4l2-cci.o
+obj-m += ov2680.o
+# Compile-test only: pretend the CCI options are on so that the header
+# declares the I2C helper that v4l2-cci.o (above) then provides.
+ccflags-y += -DCONFIG_V4L2_CCI=1 -DCONFIG_V4L2_CCI_I2C=1

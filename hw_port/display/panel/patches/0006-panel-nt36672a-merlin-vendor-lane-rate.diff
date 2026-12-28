@@ -1,0 +1,18 @@
+--- a/drivers/gpu/drm/panel/panel-novatek-nt36672a.c	2026-12-12 00:26:37
++++ b/drivers/gpu/drm/panel/panel-novatek-nt36672a.c	2026-12-12 00:26:57
+@@ -877,7 +877,14 @@
+ };
+ 
+ static const struct drm_display_mode tianma_merlin_mode = {
+-	.clock		= (1080 + 60 + 10 + 60) * (2340 + 10 + 2 + 8) * 60 / 1000,
++	/*
++	 * TEST: the vendor LCM runs the link at PLL_CLOCK 550 = 1100 Mbit/s
++	 * per lane (nt36672A_fhdp_dsi_vdo_tianma.c:273). mtk_dsi takes the
++	 * lane rate from the pixel clock (clock * 24 / 4 lanes), so 183333 kHz
++	 * gives 1100 Mbit/s; the 60 Hz value (171336 kHz) gives 1028 Mbit/s.
++	 * The refresh rate becomes 64.2 Hz.
++	 */
++	.clock		= 183333,
+ 
+ 	.hdisplay	= 1080,
+ 	.hsync_start	= 1080 + 60,

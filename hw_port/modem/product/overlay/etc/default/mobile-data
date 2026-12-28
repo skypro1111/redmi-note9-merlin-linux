@@ -1,0 +1,24 @@
+# Settings for mobile-data.service (mobile_mux.py up).
+APN=internet
+# SIM slot with the card: 2 (default) or 1
+SLOT=2
+# default route over the modem with this metric; WiFi (systemd-networkd, RouteMetric=100) stays
+# preferred while it is up. ROUTE=0: no default route over the modem at all.
+METRIC=700
+ROUTE=1
+# 1: resolved may send any lookup to the operator's DNS (needed when WiFi is down). With a
+# filtered or walled-garden SIM, 0 keeps lookups on the WiFi DNS while WiFi is up.
+DNS_ROUTE=1
+# seconds between status refreshes (/run/mobile-data.status, modem-status)
+STATUS_S=30
+# extra AT commands after registration, ';'-separated (identity commands are refused)
+EXTRA_AT=
+# calls (GNOME Calls through mm-status-shim): SIM2 DLCI owned by the voice thread (0 = no calls),
+# DLCI of the manual AT pty /run/mdmux-at, AT+CLCC interval without a call (s)
+VOICE_DLCI=9
+PTY_DLCI=6
+VOICE_IDLE_S=5
+# incoming calls: AT+EAIC=2 and approval of every +EAIC (stock RIL); 0 = off
+VOICE_EAIC=1
+# USSD: cusd = AT+CUSD first, stock AT+ECUSD as fallback; ecusd = stock way only
+USSD_MODE=cusd

@@ -1,0 +1,4 @@
+# Prolific PL2303 USB serial adapters. The running kernel has usbserial built in but not this
+# driver (CONFIG_USB_SERIAL_PL2303 is not set). scripts/build.sh copies pl2303.c and pl2303.h
+# from /src/linux/drivers/usb/serial/ next to this file and builds them unchanged.
+obj-m := pl2303.o

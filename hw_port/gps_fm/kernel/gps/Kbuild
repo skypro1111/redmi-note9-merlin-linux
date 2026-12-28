@@ -1,0 +1,7 @@
+# gps_drv.ko: /dev/stpgps (the GPS channel of STP, GPS power through WMT) and /dev/fw_log_gps.
+# The object list and the three -D flags are the "legacy" branch of the vendor gps/Makefile for
+# a CONSYS_* chip (Makefile lines 183-186, 204-212); gps_emi.o is left out because
+# CONFIG_MTK_GPS_EMI is not set in merlin_defconfig.
+obj-m += gps_drv.o
+gps_drv-objs := stp_chrdev_gps.o fw_log_gps.o
+ccflags-y += -DSOC_CO_CLOCK_FLAG=1 -DWMT_CREATE_NODE_DYNAMIC=1 -DREMOVE_MK_NODE=0

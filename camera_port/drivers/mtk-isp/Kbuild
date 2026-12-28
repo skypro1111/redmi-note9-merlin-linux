@@ -1,0 +1,7 @@
+# Out-of-tree build of the MediaTek SENINF + CAMSV drivers (LKML "Add Mediatek ISP3.0" v8
+# plus the MT6768 additions).
+obj-m += mtk-seninf.o
+mtk-seninf-y := mtk_seninf.o
+
+obj-m += mtk-camsv.o
+mtk-camsv-y := mtk_camsv_hw.o mtk_camsv_video.o

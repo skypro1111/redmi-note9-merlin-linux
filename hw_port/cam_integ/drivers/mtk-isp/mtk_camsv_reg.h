@@ -1,0 +1,151 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * Copyright (c) 2022 MediaTek Inc.
+ * Copyright (c) 2025 BayLibre
+ */
+
+#include <linux/bits.h>
+
+#ifndef __CAMSV_REG_H__
+#define __CAMSV_REG_H__
+
+
+/* CAMSV */
+#define CAMSV_MODULE_EN					0x0000
+#define CAMSV_MODULE_EN_TG_EN				BIT(0)
+#define CAMSV_MODULE_EN_PAK_EN				BIT(2)
+#define CAMSV_MODULE_EN_PAK_SEL				BIT(3)
+#define CAMSV_MODULE_EN_IMGO_EN				BIT(4)
+#define CAMSV_MODULE_EN_DB_EN				BIT(30)
+#define CAMSV_FMT_SEL					0x0004
+#define CAMSV_FMT_SEL_TG1_FMT_RAW_8			0x0
+#define CAMSV_FMT_SEL_TG1_FMT_RAW_10			0x1
+#define CAMSV_FMT_SEL_TG1_FMT_RAW_12			0x2
+#define CAMSV_FMT_SEL_TG1_FMT_YUV422			0x3
+#define CAMSV_FMT_SEL_IMGO_BUS_SIZE_16			BIT(24)
+#define CAMSV_INT_EN					0x0008
+#define CAMSV_INT_STATUS				0x000c
+#define CAMSV_SW_CTL					0x0010
+#define CAMSV_IMGO_FBC					0x001C
+#define CAMSV_CLK_EN					0x0020
+#define CAMSV_PAK					0x003c
+#define CAMSV_PAK_PAK_MODE_RAW_14			0x0
+#define CAMSV_PAK_PAK_MODE_RAW_12			0x1
+#define CAMSV_PAK_PAK_MODE_RAW_10			0x2
+#define CAMSV_PAK_PAK_MODE_RAW_8			0x3
+#define CAMSV_PAK_PAK_DBL_MODE_2_PIXELS			BIT(2)
+
+/* CAMSV_TG */
+#define CAMSV_TG_SEN_MODE				0x0010
+#define CAMSV_TG_SEN_MODE_DBL_DATA_BUS_EN		BIT(1)
+#define CAMSV_TG_VF_CON					0x0014
+#define CAMSV_TG_SEN_GRAB_PXL				0x0018
+#define CAMSV_TG_SEN_GRAB_LIN				0x001c
+#define CAMSV_TG_PATH_CFG				0x0020
+
+/* CAMSV_IMG0 */
+#define CAMSV_IMGO_SV_BASE_ADDR				0x0000
+#define CAMSV_IMGO_SV_XSIZE				0x0008
+#define CAMSV_IMGO_SV_YSIZE				0x000c
+#define CAMSV_IMGO_SV_STRIDE				0x0010
+#define CAMSV_IMGO_SV_STRIDE_BUS_SIZE_16		BIT(16)
+#define CAMSV_IMGO_SV_STRIDE_BUS_SIZE_32		GENMASK(17, 16)
+#define CAMSV_IMGO_SV_STRIDE_BUS_SIZE_EN		BIT(19)
+#define CAMSV_IMGO_SV_CON				0x0014
+#define CAMSV_IMGO_SV_CON_FIFO_SIZE_MASK		GENMASK(7, 0)
+#define CAMSV_IMGO_SV_CON_FIFO_SIZE_SHIFT		0
+#define CAMSV_IMGO_SV_CON_MAX_BURST_LEN_MASK		GENMASK(31, 28)
+#define CAMSV_IMGO_SV_CON_MAX_BURST_LEN_SHIFT		28
+#define CAMSV_IMGO_SV_CON2				0x0018
+#define CAMSV_IMGO_SV_CON2_FIFO_PREP_PRI_THRL_MASK	GENMASK(15, 8)
+#define CAMSV_IMGO_SV_CON2_FIFO_PREP_PRI_THRL_SHIFT	8
+#define CAMSV_IMGO_SV_CON2_FIFO_PREP_PRI_THRH_MASK	GENMASK(23, 16)
+#define CAMSV_IMGO_SV_CON2_FIFO_PREP_PRI_THRH_SHIFT	16
+
+#define CAMSV_TG_SEN_MODE_CMOS_EN			BIT(0)
+#define CAMSV_TG_VF_CON_VFDATA_EN			BIT(0)
+
+/* CAMSV_CLK_EN bits */
+#define CAMSV_TG_DP_CLK_EN				BIT(0)
+#define CAMSV_PAK_DP_CLK_EN				BIT(2)
+#define CAMSV_DMA_DP_CLK_EN				BIT(15)
+
+/* CAMSV_SW_CTL bits */
+#define CAMSV_IMGO_RST_TRIG				BIT(0)
+#define CAMSV_IMGO_RST_ST				BIT(1)
+#define CAMSV_SW_RST					BIT(2)
+
+/* IRQ BITS */
+#define CAMSV_IRQ_TG_ERR				BIT(4)
+#define CAMSV_IRQ_TG_GBERR				BIT(5)
+#define CAMSV_IRQ_PASS1_DON				BIT(10)
+#define CAMSV_IRQ_IMGO_ERR				BIT(16)
+
+/* FBC bits */
+#define CAMSV_IMGO_FBC_RCNT_INC				BIT(11)
+#define CAMSV_IMGO_FBC_EN				BIT(14)
+#define CAMSV_IMGO_FBC_LOCK_EN				BIT(15)
+#define CAMSV_IMGO_FBC_FB_NUM				GENMASK(19, 16)
+
+/*
+ * ISP 5.0-class CAMSV (MT6768). One register window per instance, offsets
+ * from the instance base. Offsets are from the MT6768 downstream driver
+ * (drivers/misc/mediatek/cameraisp/src/mt6768/camera_isp.c, CAMSV_REG_*),
+ * bit meanings from MediaTek's AIoT v5.15 mtk_camsv50_hw.c (MT8183, same IP
+ * blocks at different offsets).
+ */
+#define CAMSV50_MODULE_EN				0x0010
+#define CAMSV50_MODULE_EN_TG_EN				BIT(0)
+#define CAMSV50_MODULE_EN_PAK_EN			BIT(2)
+#define CAMSV50_MODULE_EN_PAK_SEL			BIT(3)
+#define CAMSV50_MODULE_EN_IMGO_EN			BIT(4)
+#define CAMSV50_MODULE_EN_DB_EN				BIT(30)
+#define CAMSV50_FMT_SEL					0x0014
+#define CAMSV50_INT_EN					0x0018
+#define CAMSV50_INT_STATUS				0x001c
+#define CAMSV50_SW_CTL					0x0020
+#define CAMSV50_IMGO_FBC				0x002c
+#define CAMSV50_IMGO_FBC_RCNT_INC			BIT(0)
+#define CAMSV50_CLK_EN					0x0030
+#define CAMSV50_PAK					0x004c
+/* [1:0] sample size, [5:4] pixels per bus cycle (0: 1, 1: 2, 2: 4) */
+#define CAMSV50_PAK_MODE_RAW_8				0x0
+#define CAMSV50_PAK_MODE_RAW_10				0x1
+#define CAMSV50_PAK_MODE_RAW_12				0x2
+#define CAMSV50_PAK_DBL_MODE				GENMASK(5, 4)
+#define CAMSV50_FBC_IMGO_CTL1				0x0110
+#define CAMSV50_FBC_IMGO_CTL1_FBC_EN			BIT(15)
+#define CAMSV50_FBC_IMGO_CTL1_FBC_MODE			BIT(16)
+#define CAMSV50_FBC_IMGO_CTL1_DMA_RING_EN		BIT(22)
+#define CAMSV50_FBC_IMGO_CTL2				0x0114
+#define CAMSV50_FBC_IMGO_ENQ_ADDR			0x0118
+#define CAMSV50_FBC_IMGO_CUR_ADDR			0x011c
+#define CAMSV50_SPECIAL_FUN_EN				0x0218
+#define CAMSV50_IMGO_BASE_ADDR				0x0220
+#define CAMSV50_IMGO_OFST_ADDR				0x0228
+#define CAMSV50_IMGO_XSIZE				0x0230
+#define CAMSV50_IMGO_YSIZE				0x0234
+#define CAMSV50_IMGO_STRIDE				0x0238
+/* [18:16] bus size in bytes - 1, [24] bus size enable */
+#define CAMSV50_IMGO_STRIDE_BUS_SIZE			GENMASK(18, 16)
+#define CAMSV50_IMGO_STRIDE_BUS_SIZE_EN			BIT(24)
+#define CAMSV50_IMGO_CON				0x023c
+#define CAMSV50_IMGO_CON2				0x0240
+#define CAMSV50_IMGO_CON3				0x0244
+#define CAMSV50_DMA_RSV1				0x0470
+#define CAMSV50_DMA_RSV6				0x0484
+#define CAMSV50_TG_SEN_MODE				0x0500
+/* Bit 13 is set together with DBL_DATA_BUS in 4-pixel mode (name assumed) */
+#define CAMSV50_TG_SEN_MODE_DBL_DATA_BUS1		BIT(13)
+#define CAMSV50_TG_SEN_MODE_TIME_STP_EN			BIT(16)
+#define CAMSV50_TG_VF_CON				0x0504
+#define CAMSV50_TG_SEN_GRAB_PXL				0x0508
+#define CAMSV50_TG_SEN_GRAB_LIN				0x050c
+#define CAMSV50_TG_PATH_CFG				0x0510
+#define CAMSV50_DMA_FH_EN				0x0e00
+
+/* Additional interrupt bits used on ISP 5.0 */
+#define CAMSV_IRQ_IMGO_OVERR				BIT(17)
+#define CAMSV_IRQ_SW_PASS1_DON				BIT(20)
+
+#endif /* __CAMSV_REG_H__ */

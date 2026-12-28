@@ -1,0 +1,1 @@
+obj-m += phy-mtk-mipi-csi-mt6768.o

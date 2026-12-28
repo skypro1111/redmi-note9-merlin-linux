@@ -1,0 +1,7 @@
+#!/bin/sh
+# Reboots into U-Boot fastboot (for work from a computer over USB): sets U-Boot's boot counter to
+# its limit, so the next start stops in fastboot. `fastboot continue` then boots Debian again.
+cmd=$(fw_printenv -n bootcmd_auto 2>/dev/null)
+[ -n "$cmd" ] || { echo "no saved U-Boot environment of ours: U-Boot stops in fastboot anyway"; }
+[ -n "$cmd" ] && fw_setenv boot_try 3
+sync; systemctl reboot

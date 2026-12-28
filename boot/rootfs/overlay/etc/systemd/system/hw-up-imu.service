@@ -1,0 +1,12 @@
+[Unit]
+Description=Load the motion sensor driver before Phosh, so its auto-rotation sees the accelerometer
+After=local-fs.target systemd-udevd.service
+Before=phosh.service iio-sensor-proxy.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=-/usr/local/sbin/hw-up imu
+
+[Install]
+WantedBy=graphical.target

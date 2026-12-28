@@ -1,0 +1,150 @@
+--- camera_port/drivers/mtk-isp/mtk_seninf.c	2026-12-11 22:57:01
++++ hw_port/cam_integ/drivers/mtk-isp/mtk_seninf.c	2026-12-12 01:36:02
+@@ -66,6 +66,31 @@
+ #define SENINF_MIPI_SENSOR		0x8
+ 
+ #define MTK_CSI_MAX_LANES 4
++
++/*
++ * Virtual channel / data type filter of the CSI-2 receiver, per input.
++ *
++ * Without it the receiver hands every long packet to the MUX, whatever its
++ * virtual channel and data type. A sensor that interleaves a second stream
++ * (S5KGM1: phase detection data, virtual channel 1, data type 0x30, 620 x 736,
++ * vendor s5kgm1sp_mipiraw_sensor.c:202-206) then breaks the image frame: the
++ * CAMSV raises IMGO_ERR and delivers nothing (seen 2026-12-12, input 1).
++ *
++ * With bit n set, input n is programmed the way the stock system programs
++ * SENINF3 for that sensor (stock_dumps/rear_s5kgm1: +0x2a3c = 0x03c101ac,
++ * +0x2a44 = 0x00030003): selector 0 = virtual channel 0 with the data type
++ * of the image format, selector 2 = virtual channel 1 with data type 0x30,
++ * both enabled. The MUX of this driver takes source 8 (SENINF_MIPI_SENSOR),
++ * which the stock system uses for the image (MUX0), so it then sees selector
++ * 0 only; the stock system reads selector 2 through a MUX with source 0xa.
++ *
++ * Read at each stream start. 0 (default) = registers untouched, as before.
++ * NOT TESTED ON HARDWARE.
++ */
++static unsigned int di_filter;
++module_param(di_filter, uint, 0644);
++MODULE_PARM_DESC(di_filter,
++		 "bit n set: input n passes virtual channel 0 with the data type of its format only (default 0: no filter)");
+ 
+ /* Port number in the device tree. */
+ enum mtk_seninf_port {
+@@ -177,6 +202,8 @@
+ 
+ 	struct v4l2_subdev *source_sd;
+ 	struct media_pad *source_pad;
++
++	bool di_written;
+ };
+ 
+ /**
+@@ -613,6 +640,64 @@
+ 	 */
+ 	return max_t(s64, div_u64(clk_get_rate(input->seninf->clks[0].clk),
+ 				  pixel_clock), 1) - 1;
++}
++
++static void mtk_seninf_input_setup_di(struct mtk_seninf_input *input,
++				      const struct mtk_seninf_format_info *fmtinfo)
++{
++	u32 dt;
++
++	if (!(READ_ONCE(di_filter) & BIT(input->pad))) {
++		/* Back to the reset values if an earlier stream set the filter */
++		if (input->di_written) {
++			mtk_seninf_input_write(input, SENINF_CSI2_DI_CTRL, 0);
++			mtk_seninf_input_write(input, SENINF_CSI2_DI, 0);
++			input->di_written = false;
++		}
++		return;
++	}
++
++	/* CSI-2 data types RAW8 .. RAW14 */
++	switch (fmtinfo->bpp) {
++	case 8:
++		dt = 0x2a;
++		break;
++	case 10:
++		dt = 0x2b;
++		break;
++	case 12:
++		dt = 0x2c;
++		break;
++	case 14:
++		dt = 0x2d;
++		break;
++	default:
++		dt = 0;
++		break;
++	}
++
++	if (!dt || !(fmtinfo->flags & MTK_SENINF_FORMAT_BAYER)) {
++		dev_warn(input->seninf->dev,
++			 "input %u: no data type filter for this format\n",
++			 input->pad);
++		return;
++	}
++
++	mtk_seninf_input_write(input, SENINF_CSI2_DI,
++			       FIELD_PREP(SENINF_CSI2_DI_VC0, 0) |
++			       FIELD_PREP(SENINF_CSI2_DI_DT0, dt) |
++			       FIELD_PREP(SENINF_CSI2_DI_VC1, 1) |
++			       FIELD_PREP(SENINF_CSI2_DI_DT1, 0) |
++			       FIELD_PREP(SENINF_CSI2_DI_VC2, 1) |
++			       FIELD_PREP(SENINF_CSI2_DI_DT2, 0x30) |
++			       FIELD_PREP(SENINF_CSI2_DI_VC3, 3) |
++			       FIELD_PREP(SENINF_CSI2_DI_DT3, 0));
++	mtk_seninf_input_write(input, SENINF_CSI2_DI_CTRL,
++			       SENINF_CSI2_DI_CTRL_VC0_INTERLEAVING |
++			       FIELD_PREP(SENINF_CSI2_DI_CTRL_DT0_INTERLEAVING, 1) |
++			       SENINF_CSI2_DI_CTRL_VC2_INTERLEAVING |
++			       FIELD_PREP(SENINF_CSI2_DI_CTRL_DT2_INTERLEAVING, 1));
++	input->di_written = true;
+ }
+ 
+ static void mtk_seninf_input_setup_csi2(struct mtk_seninf_input *input,
+@@ -708,6 +793,9 @@
+ 
+ 	/* HQ */
+ 	mtk_seninf_input_write(input, SENINF_CSI2_SPARE0, 0xfffffffe);
++
++	/* Virtual channel / data type selection (module parameter di_filter) */
++	mtk_seninf_input_setup_di(input, fmtinfo);
+ 
+ 	/* Reset the CSI2 to commit changes */
+ 	mtk_seninf_input_update(input, SENINF_CTRL, CSI2_SW_RST, 1);
+--- camera_port/drivers/mtk-isp/mtk_seninf_reg.h	2026-12-11 16:33:36
++++ hw_port/cam_integ/drivers/mtk-isp/mtk_seninf_reg.h	2026-12-12 01:36:02
+@@ -80,8 +80,29 @@
+ #define SENINF_CSI2_DGB_SEL_DEBUG_EN					BIT(31)
+ #define SENINF_CSI2_SPARE0						0x0a20
+ #define SENINF_CSI2_LNRC_FSM						0x0a28
++/*
++ * Virtual channel / data type selectors of the CSI-2 receiver. Layout from
++ * MediaTek's AIoT v5.15 mtk_seninf_reg.h (refs/aiot-5.15/seninf, lines
++ * 778-815); values seen on the stock MT6768 system with the S5KGM1 streaming:
++ * DI = 0x03c101ac, DI_CTRL = 0x00030003 (stock_dumps/rear_s5kgm1, +0x2a3c and
++ * +0x2a44), both 0 with the front sensor.
++ */
++#define SENINF_CSI2_DI							0x0a3c
++#define SENINF_CSI2_DI_VC0						GENMASK(1, 0)
++#define SENINF_CSI2_DI_DT0						GENMASK(7, 2)
++#define SENINF_CSI2_DI_VC1						GENMASK(9, 8)
++#define SENINF_CSI2_DI_DT1						GENMASK(15, 10)
++#define SENINF_CSI2_DI_VC2						GENMASK(17, 16)
++#define SENINF_CSI2_DI_DT2						GENMASK(23, 18)
++#define SENINF_CSI2_DI_VC3						GENMASK(25, 24)
++#define SENINF_CSI2_DI_DT3						GENMASK(31, 26)
+ #define SENINF_CSI2_HS_TRAIL						0x0a40
+ #define SENINF_CSI2_HS_TRAIL_HS_TRAIL_PARAMETER				GENMASK(7, 0)
++#define SENINF_CSI2_DI_CTRL						0x0a44
++#define SENINF_CSI2_DI_CTRL_VC0_INTERLEAVING				BIT(0)
++#define SENINF_CSI2_DI_CTRL_DT0_INTERLEAVING				GENMASK(2, 1)
++#define SENINF_CSI2_DI_CTRL_VC2_INTERLEAVING				BIT(16)
++#define SENINF_CSI2_DI_CTRL_DT2_INTERLEAVING				GENMASK(18, 17)
+ #define SENINF_CSI2_RESYNC_MERGE_CTL					0x0a74
+ #define SENINF_CSI2_RESYNC_MERGE_CTL_CPHY_LANE_RESYNC_CNT		GENMASK(2, 0)
+ #define SENINF_CSI2_RESYNC_MERGE_CTL_BYPASS_LANE_RESYNC			BIT(10)

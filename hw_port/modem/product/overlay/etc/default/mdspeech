@@ -1,0 +1,17 @@
+# Settings for mdspeech.service (call audio, run 21).
+# MODE: listen = only read /dev/ccci_aud (default until the message format is confirmed from this
+#                phone's audio HAL)
+#       serve  = acknowledge the modem's notifications as the stock HAL does; during a call also
+#                set the route and run the Hostless_Speech PCM (needs the -sph kernel), no SPH_ON
+#       on     = serve + SPH_ON at call start and SPH_OFF at the end (sound in calls)
+MODE=listen
+# OUT: auto     = only the speech crossbar (PCM 2 <-> microphones, earpiece/headphones DAC and
+#                loudspeaker); which output is powered stays with PipeWire's UCM devices, so
+#                callaudiod and the speaker button of GNOME Calls choose (default)
+#      speaker  = also switch the loudspeaker amplifier and microphones on (systems without
+#                PipeWire; PipeWire/callaudiod may switch them back during the call)
+#      earpiece = the same with the earpiece (not yet heard by a person)
+OUT=auto
+# RATE: speech PCM rate in kHz (8, 16, 32, 48); the modem gets the same value in SPH_ON.
+#       48 = what the stock HAL uses for earpiece/speaker/headset calls
+RATE=48

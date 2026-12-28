@@ -1,0 +1,18 @@
+--- a/drivers/gpu/drm/panel/panel-novatek-nt36672a.c	2026-12-12 00:26:37
++++ b/drivers/gpu/drm/panel/panel-novatek-nt36672a.c	2026-12-12 00:26:37
+@@ -989,6 +989,15 @@
+ 
+ 	mipi_dsi_set_drvdata(dsi, pinfo);
+ 
++	/*
++	 * Bring the DSI host up (lanes in LP-11) before the panel is powered
++	 * and taken out of reset, as the vendor kernel does: there the DSI is
++	 * on before lcm_init_power()/lcm_init() run. Without this flag
++	 * mtk_dsi only raises the lanes when the first init command is sent,
++	 * 200 ms after the reset line was released.
++	 */
++	pinfo->base.prepare_prev_first = true;
++
+ 	err = nt36672a_panel_add(pinfo);
+ 	if (err < 0)
+ 		return err;

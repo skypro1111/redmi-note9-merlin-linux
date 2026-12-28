@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Redmi Note 9 (merlin): Semtech SX9325 SAR (body proximity) sensor on I2C1, address 0x28.
+ * OPTIONAL and NOT TESTED. Only useful together with the modem (transmit power back-off).
+ *
+ * Overlay for mt6768-xiaomi-merlin-*.dtb: adds a node, changes nothing else.
+ *  - bus and address: stock sensor hub firmware table "sx932x": I2C bus 0 (GPIO81/84 = AP I2C1),
+ *    address 0x28; read on the phone: register 0xfa = 0x22 (NOTES.md 12).
+ *  - driver: mainline sx9324 (CONFIG_SX9324=y). It does not check the ID register, and the SX9325
+ *    register addresses in the vendor driver are the same as the SX9324 ones in mainline.
+ *    Whether every register VALUE means the same on both chips is not verified.
+ *  - no interrupt: the pin is not known (merlin.dws names none); the driver then polls.
+ *  - no supplies: none is known to be switched for it; the chip answers with the rails that are on.
+ *  - phase / antenna pin properties (semtech,ph0-pin ...) are left at the driver defaults: the
+ *    board's wiring of the sense pins is not known, so readings are not calibrated.
+ */
+/dts-v1/;
+/plugin/;
+
+&i2c1 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	proximity@28 {
+		compatible = "semtech,sx9324";
+		reg = <0x28>;
+		#io-channel-cells = <1>;
+	};
+};

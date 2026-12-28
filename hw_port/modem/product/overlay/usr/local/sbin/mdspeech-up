@@ -1,0 +1,6 @@
+#!/bin/sh
+# mdspeech.service: the modem's speech channel /dev/ccci_aud during calls (stage_b/mdspeech.py
+# "calls"). Settings: /etc/default/mdspeech (MODE, OUT, RATE).
+D=/usr/local/lib/modem/$(uname -r)
+[ -e "$D/mdspeech.py" ] || { echo "mdspeech: no modem files in $D"; exit 1; }
+exec python3 "$D/mdspeech.py" calls

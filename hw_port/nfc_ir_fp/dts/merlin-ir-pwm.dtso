@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+/*
+ * Xiaomi Redmi Note 9 (merlin): one addition to the IR transmitter that the
+ * base device tree already describes (/irled = pwm-ir-tx on &pwm1 channel 0,
+ * pin GPIO12 in function PWM0).
+ *
+ * NOT TESTED ON HARDWARE. Optional: the base tree alone registers the
+ * transmitter. See ../NOTES.md, part B.
+ *
+ * Input buffer of GPIO12 on, so that tools/irtx_measure can sample the pad
+ * level while the PWM drives it and measure the carrier on the phone itself
+ * (merlin.dws gpio12: ies = true, so the stock system has it on as well).
+ * Nothing else changes: the PWM and its clocks stay as the phone runs them
+ * today, so the measurement shows today's behaviour.
+ */
+
+/dts-v1/;
+/plugin/;
+
+&ir_pins {
+	pins-pwm {
+		input-enable;
+	};
+};

@@ -1,0 +1,37 @@
+#!/bin/sh
+# Keeps the phone's board temperature away from the kernel's 60 C power-off trip.
+#
+# The device tree gives the board sensors (ap, lcd, rf) only a critical trip at 60 C, and the
+# kernel answers that one by powering the phone off. The CPU zones do throttle, but only from
+# their own 60/80 C trips, and under full load the board sensor reaches 55 C within half a
+# minute. Android limits the CPU from the board ("skin") temperature in user space; this does
+# the same: every 2 s it caps both CPU clusters' maximum frequency in proportion to the board
+# temperature. Up to LO degrees: no cap. At HI degrees and above: lowest frequency.
+LO=${LO:-45}
+HI=${HI:-53}
+zone() { for z in /sys/class/thermal/thermal_zone*; do [ "$(cat $z/type)" = "$1" ] && { echo $z; return; }; done; }
+AP=$(zone ap-thermal); LCD=$(zone lcd-thermal)
+[ -n "$AP" ] || { echo "no ap-thermal zone: nothing to guard"; exit 0; }
+last=-1
+while :; do
+	t=$(cat $AP/temp 2>/dev/null || echo 0)
+	if [ -n "$LCD" ]; then l=$(cat $LCD/temp 2>/dev/null || echo 0); [ "$l" -gt "$t" ] && t=$l; fi
+	# position on the ladder in 1/100: 100 = no cap, 0 = lowest frequency
+	pos=$(( (HI*1000 - t) * 100 / ((HI - LO) * 1000) ))
+	[ $pos -gt 100 ] && pos=100
+	[ $pos -lt 0 ] && pos=0
+	if [ $pos -ne $last ]; then
+		for p in /sys/devices/system/cpu/cpufreq/policy*; do
+			set -- $(tr ' ' '\n' < $p/scaling_available_frequencies | grep . | sort -n)
+			n=$#
+			i=$(( 1 + (n - 1) * pos / 100 ))
+			eval "f=\${$i}"
+			echo $f > $p/scaling_max_freq
+		done
+		# one journal line when capping starts and one when it ends
+		if [ $last -eq 100 ] || [ $last -eq -1 ]; then [ $pos -lt 100 ] && echo "board at $((t/1000)) C: capping CPU frequency"; fi
+		[ $pos -eq 100 ] && [ $last -ne -1 ] && echo "board at $((t/1000)) C: CPU cap removed"
+		last=$pos
+	fi
+	sleep 2
+done

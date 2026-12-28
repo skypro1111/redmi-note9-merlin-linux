@@ -1,0 +1,17 @@
+# Started by modem.timer (enable the timer, not this unit). One start per boot: the CCCI
+# modules stay loaded after a stop, so there is no Restart=; a failed start needs a reboot.
+[Unit]
+Description=Modem (MT6768 MD1): load, power on, serve NV and RPC
+After=local-fs.target hw-up.service camera.service
+ConditionPathExists=/usr/local/lib/modem
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/etc/default/modem
+ExecStart=/usr/local/sbin/modem-up
+ExecStop=/usr/local/sbin/modem-down
+ExecStopPost=/bin/rm -f /run/modem-consent /run/modem-rf-consent
+TimeoutStartSec=240
+TimeoutStopSec=90
+KillMode=control-group

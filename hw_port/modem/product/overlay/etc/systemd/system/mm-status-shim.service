@@ -1,0 +1,25 @@
+# ModemManager stand-in for Phosh (signal, technology, operator from /run/mobile-data.status) and
+# GNOME Calls (Modem.Voice/Call over mobile_mux's /run/mdmux-voice.sock)
+# (/usr/local/lib/modem-shim/mm-status-shim.py). Enable: systemctl enable --now mm-status-shim.service
+# Never runs next to a real ModemManager: it conflicts with ModemManager.service, and the script
+# refuses when the modemmanager package is installed and the service not masked, or the bus name
+# is taken.
+[Unit]
+Description=ModemManager stand-in for Phosh and GNOME Calls (status + calls via mobile_mux)
+After=dbus.service mobile-data.service
+Conflicts=ModemManager.service
+
+[Service]
+Type=dbus
+BusName=org.freedesktop.ModemManager1
+ExecStart=/usr/bin/python3 /usr/local/lib/modem-shim/mm-status-shim.py
+Restart=on-failure
+RestartSec=10
+RestartPreventExitStatus=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=mobile-data.service

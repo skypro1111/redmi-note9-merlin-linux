@@ -1,0 +1,72 @@
+--- mainline_boot/rootfs/overlay/usr/local/sbin/camera-up	2026-12-12 01:15:13
++++ hw_port/cam_integ/tools/camera-up	2026-12-12 02:06:01
+@@ -4,6 +4,16 @@
+ # Sensors: front OV13B10 (4-0036), depth OV2680 (4-0010), and with the "hw" device tree also
+ # main S5KGM1 (2-0010) and macro GC02M1 (4-0037). A sensor driver is loaded only if the device
+ # tree has its I2C device. The front sensor goes first: its node muxes the clock pin.
++# With the "mux" device tree (node /csi2-mux: front and ultrawide selectable on the one CSI2 port)
++# the ultrawide S5K4H7 (2-002d) is loaded too: the media graph completes only when both inputs of
++# the mux have bound. There the mux node owns the clock pin, so the order no longer matters.
++# Without the mux node the ultrawide driver is not loaded, as before.
++# The focus coil driver of the main camera (dw9719, 2-000c) is loaded last of the I2C drivers, when
++# the tree has its node and dw9719.ko is in the module directory: it has no chip ID, and a
++# transfer to a chip that does not answer can take i2c2 down, so every sensor on that bus has
++# read its ID before. If the main sensor has lens-focus, the media graph waits for this driver.
++# After loading, the mux is set to the front camera (link and format), so that the front camera
++# works as before for anything that does not know about the mux.
+ # If the tree hands camera I2C buses to our own bus driver (compatible merlin,mt6768-i2c),
+ # i2c-mt6768.ko is loaded before everything else.
+ # Guard: a flag file is written before loading and removed afterwards. If a load ever hangs the
+@@ -12,6 +22,9 @@
+ DIR=/usr/local/lib/camera/$(uname -r)
+ FLAG=/var/lib/camera/loading
+ SENSORS="ov13b10_merlin:4-0036 ov2680:4-0010 s5kgm1:2-0010 gc02m1:4-0037"
++BASE=/sys/firmware/devicetree/base
++[ -d $BASE/csi2-mux ] && SENSORS="$SENSORS s5k4h7:2-002d"
++LENS=2-000c
+ [ -d /sys/firmware/devicetree/base/phy-csi-rx0 ] || { echo "device tree has no camera nodes"; exit 0; }
+ [ -d "$DIR" ] || { echo "no camera modules for $(uname -r)"; exit 0; }
+ if [ -e "$FLAG" ]; then
+@@ -31,11 +44,31 @@
+ 	[ -e /sys/bus/i2c/devices/${s#*:} ] || continue
+ 	load ${s%:*}
+ done
++if [ $rc = 0 ] && [ -e /sys/bus/i2c/devices/$LENS ]; then
++	if [ -e "$DIR/dw9719.ko" ]; then
++		load dw9719
++	else
++		echo "focus coil node $LENS present, no dw9719.ko in $DIR: not loaded"
++		[ -e $BASE/soc/i2c@11009000/camera@10/lens-focus ] &&
++			echo "the main sensor has lens-focus: the media graph will not complete without it"
++	fi
++fi
+ for m in phy-mtk-mipi-csi-mt6768 mtk-seninf mtk-camsv; do
+ 	[ $rc = 0 ] || break
+ 	load $m
+ done
+ sleep 1
++if [ -d $BASE/csi2-mux ]; then
++	if [ -e "$(media-ctl -d /dev/media0 -e csi2-mux 2>/dev/null)" ]; then
++		media-ctl -d /dev/media0 -l '"s5k4h7 2-002d":0 -> "csi2-mux":1 [0]' &&
++		media-ctl -d /dev/media0 -l '"ov13b10_merlin 4-0036":0 -> "csi2-mux":0 [1]' &&
++		media-ctl -d /dev/media0 -V '"csi2-mux":0 [fmt:SGRBG10_1X10/4208x3120]' &&
++		echo "csi2-mux: front camera selected" || { echo "csi2-mux: selecting the front camera FAILED"; rc=1; }
++	else
++		echo "csi2-mux: not in the media graph (it appears only when front AND ultrawide have bound)"
++		rc=1
++	fi
++fi
+ for s in $SENSORS; do
+ 	d=${s#*:}
+ 	[ -e /sys/bus/i2c/devices/$d ] || continue
+@@ -43,5 +76,10 @@
+ 	echo "sensor $d: ${drv:-NOT BOUND}"
+ 	[ -n "$drv" ] || rc=1
+ done
++if [ -e /sys/module/dw9719 ]; then
++	drv=$(basename "$(readlink /sys/bus/i2c/devices/$LENS/driver 2>/dev/null)" 2>/dev/null)
++	echo "focus coil $LENS: ${drv:-NOT BOUND (the chip did not read back what was written, see dmesg)}"
++	[ -n "$drv" ] || rc=1
++fi
+ rm -f "$FLAG"; sync
+ exit $rc

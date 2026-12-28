@@ -1,0 +1,13 @@
+[Unit]
+Description=Redmi Note 9 Framebuffer Touch Dashboard & Terminal UI
+After=systemd-modules-load.service local-fs.target
+Conflicts=getty@tty1.service screen-idle.service phosh.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -u /usr/local/sbin/merlin-ui.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
